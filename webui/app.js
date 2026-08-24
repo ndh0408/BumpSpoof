@@ -345,6 +345,7 @@ async function mountMap(tileUrl) {
     state.map = await createMap(host, {
       tileUrl: tileUrl || undefined,
       onClick: (lat, lon) => onMapClick(lat, lon),
+      onWaypointDragend: (idx, lat, lon) => onWaypointDrag(idx, lat, lon),
       onViewChange: ({ scale }) => {
         // Thước tỉ lệ thật theo zoom — "200 km" của bản vẽ chỉ đúng ở một mức.
         if (!scale) return;
@@ -389,6 +390,28 @@ async function onMapClick(lat, lon) {
       bus.emit('route', route);
     }
   } catch (err) {
+    toast(String(err?.message ?? err), 'danger');
+  }
+}
+
+/**
+ * Kéo một badge waypoint tới chỗ mới. Chỉ chạy SAU dragend — trong lúc kéo
+ * không gọi API nào, nên không có request OSRM theo từng pixel; màn Tuyến
+ * tự bám đường lại sau đó (một request cho cả cú kéo, debounce theo chữ ký).
+ */
+async function onWaypointDrag(idx, lat, lon) {
+  try {
+    const route = await callData('move_waypoint_coord', idx, lat, lon);
+    state.map?.setWaypoints(route.waypoints);
+    state.map?.setRoute(route.draw);
+    bus.emit('route', { ...route, source: 'map-drag' });
+  } catch (err) {
+    // Trả badge về vị trí đã biết chắc bằng cách vẽ lại từ backend.
+    try {
+      const route = await callData('get_route');
+      state.map?.setWaypoints(route.waypoints ?? []);
+      state.map?.setRoute(route.draw ?? []);
+    } catch { /* bỏ qua */ }
     toast(String(err?.message ?? err), 'danger');
   }
 }
@@ -444,15 +467,18 @@ function toast(text, kind = 'info', ms = 6000) {
  * `disabled = true` across handlers is how a UI ends up offering Stop on an
  * idle engine.
  */
+// `maps` gates the "Mở Maps kiểm tra" button: it needs a fix to point at, so
+// it stays off until the engine has actually pushed one, and survives a pause
+// (the position is still being held) but not a stop.
 const RUN_UI = {
-  idle:         { start: true,  pause: false, stop: false, hud: false },
-  starting:     { start: false, pause: false, stop: true,  hud: false },
-  running:      { start: false, pause: true,  stop: true,  hud: true },
-  paused:       { start: false, pause: true,  stop: true,  hud: true },
-  reconnecting: { start: false, pause: false, stop: true,  hud: true },
-  stopping:     { start: false, pause: false, stop: false, hud: true },
-  done:         { start: true,  pause: false, stop: false, hud: false },
-  error:        { start: true,  pause: false, stop: false, hud: false },
+  idle:         { start: true,  pause: false, stop: false, hud: false, maps: false },
+  starting:     { start: false, pause: false, stop: true,  hud: false, maps: false },
+  running:      { start: false, pause: true,  stop: true,  hud: true,  maps: true },
+  paused:       { start: false, pause: true,  stop: true,  hud: true,  maps: true },
+  reconnecting: { start: false, pause: false, stop: true,  hud: true,  maps: true },
+  stopping:     { start: false, pause: false, stop: false, hud: true,  maps: false },
+  done:         { start: true,  pause: false, stop: false, hud: false, maps: false },
+  error:        { start: true,  pause: false, stop: false, hud: false, maps: false },
 };
 
 let hudChipsAt = 0;
@@ -490,6 +516,8 @@ function applyEngineState(name) {
   $('[data-act="pause"]').disabled = !ui.pause;
   $('[data-act="stop"]').disabled = !ui.stop;
   $('[data-act="hold-exit"]').disabled = !ui.stop;
+  const maps = $('[data-act="check-maps"]');
+  if (maps) maps.disabled = !ui.maps;
   const resume = $('[data-act="resume-run"]');
   if (resume) resume.disabled = ui.stop || !state.resume;
   $('#hud').classList.toggle('hidden', !ui.hud);
@@ -525,7 +553,7 @@ function wireActions() {
       const method = {
         'start-route': 'start_route', pause: 'pause_run', stop: 'stop_run',
         'hold-exit': 'hold_and_exit', 'resume-run': 'resume_run',
-        'open-logs': 'open_logs',
+        'open-logs': 'open_logs', 'check-maps': 'open_maps_check',
       }[act];
       await call(method);
       if (act === 'start-route' || act === 'stop') {

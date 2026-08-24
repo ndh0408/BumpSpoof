@@ -89,7 +89,7 @@ function rememberDevice(ctx, dev) {
 function subtitleFor(ctx) {
   const dev = ctx?.settings?.device;
   return dev && dev.platform === 'android'
-    ? 'Android · ADB — không cần root, không cần APK'
+    ? 'Android · ADB — tự cài Companion, tự cấp quyền'
     : 'iOS · USB hoặc WiFi trên mạng LAN';
 }
 
@@ -194,6 +194,14 @@ function mount(ctx) {
 
       <!-- ── cụm Android (spec 07) ── -->
       <div class="device-root hidden" data-ref="android">
+        <div class="col">
+          <button class="btn btn--primary btn--block" type="button" data-act="test-connection">
+            ${ctx.icon('radio', 'btn__icon')}Kết nối thiết bị (tự thiết lập)</button>
+          <p class="device-caption">Một nút là xong: app tự cài Companion, tự cấp
+            quyền vị trí + mock qua adb, tự mở app trên máy. Chỉ khi ROM chặn
+            quyền mock app mới hỏi bạn làm tay.</p>
+        </div>
+
         <div class="section">
           <p class="section-label">Máy đang nối
             <span class="section-label__action" data-ref="android-count">—</span></p>
@@ -208,9 +216,7 @@ function mount(ctx) {
 
         <div class="section">
           <p class="section-label">Cách gửi vị trí
-            <button class="section-label__action" type="button" disabled
-                    title="Lõi tự dò theo thứ tự companion → emu → cmd; chưa có API ép tay">
-              tự chọn</button></p>
+            <span class="section-label__action">tự động</span></p>
           <div class="stack-list" data-ref="modes"></div>
         </div>
 
@@ -224,14 +230,30 @@ function mount(ctx) {
           <p class="device-caption" data-ref="provider-note"></p>
         </div>
 
+        <div class="section">
+          <p class="section-label">Trạng thái kết nối</p>
+          <div class="device-card">
+            <div class="col" data-ref="astat-rows"></div>
+          </div>
+          <div class="note note--warn hidden" data-ref="android-warn">
+            ${ctx.icon('triangle-alert', 'note__icon')}
+            <span data-ref="android-warn-text"></span>
+          </div>
+        </div>
+
         <div class="col">
           <button class="btn btn--primary btn--block" type="button" data-act="android-refresh">
             ${ctx.icon('refresh-cw', 'btn__icon')}Làm mới thiết bị</button>
-          <button class="btn btn--block" type="button" disabled
-                  title="Bridge chưa có API cấp quyền mock từ giao diện">
-            ${ctx.icon('shield-check', 'btn__icon')}Cấp lại quyền mock cho adb shell</button>
-          <p class="device-caption">Chưa có API cấp quyền từ giao diện — cấp
-            trong Developer options (Select mock location app) hoặc qua adb appops.</p>
+          <button class="btn btn--block" type="button" data-act="companion-install"
+                  title="Tự cài APK Companion đi kèm qua adb install -r">
+            ${ctx.icon('download', 'btn__icon')}Cài Companion</button>
+          <button class="btn btn--block" type="button" data-act="companion-check">
+            ${ctx.icon('shield-check', 'btn__icon')}Kiểm tra Companion</button>
+          <button class="btn btn--block" type="button" data-act="dev-options">
+            ${ctx.icon('settings-2', 'btn__icon')}Mở Developer Options trên máy</button>
+          <p class="device-caption">Thường không cần làm gì thêm — nút “Kết nối
+            thiết bị” tự cấp quyền qua adb. Ba nút dưới chỉ để cài lại, kiểm
+            tra, hoặc mở Developer Options khi ROM chặn quyền mock.</p>
         </div>
 
         <div class="note note--warn">
@@ -261,6 +283,9 @@ function mount(ctx) {
     androidHint: q('[data-ref="android-hint"]'),
     checks: q('[data-ref="checks"]'),
     modes: q('[data-ref="modes"]'),
+    astatRows: q('[data-ref="astat-rows"]'),
+    androidWarn: q('[data-ref="android-warn"]'),
+    androidWarnText: q('[data-ref="android-warn-text"]'),
     providers: q('[data-ref="providers"]'),
     providerNote: q('[data-ref="provider-note"]'),
     wifiBtn: q('[data-act="wifi-enable"]'),
@@ -287,7 +312,7 @@ function mount(ctx) {
 async function refresh(ctx) {
   if (!S) return;
   const jobs = [refreshDevices(ctx)];
-  if (S.platform === 'android') jobs.push(loadModes(ctx));
+  if (S.platform === 'android') jobs.push(loadModes(ctx), loadAndroidStatus());
   if (S.platform === 'ios') jobs.push(startDiagnostics(ctx));
   await Promise.all(jobs);
 }
@@ -321,6 +346,11 @@ function wire(ctx, root) {
       case 'test-connection': testConnection(ctx); break;
       case 'deep-scan': deepScan(ctx); break;
       case 'doctor': ctx.go('support'); break;
+      case 'companion-install': companionInstall(ctx); break;
+      case 'companion-check': companionCheck(ctx); break;
+      case 'dev-options':
+        ctx.call('open_developer_options').catch((err) => ctx.toast(err.message, 'danger'));
+        break;
     }
   });
   S.el.iosSelect.addEventListener('change', () => pick(ctx, S.el.iosSelect));
@@ -871,6 +901,103 @@ function renderModes() {
   }
 }
 
+async function companionInstall(ctx) {
+  if (!S) return;
+  try {
+    const res = await ctx.call('companion_install');
+    // Backend đã toast kết quả; làm mới trạng thái để thấy bản cài mới.
+    await Promise.all([loadModes(ctx), loadAndroidStatus()]);
+    if (res?.version) ctx.toast(`Companion ${res.version} sẵn sàng.`, 'live');
+  } catch (err) {
+    ctx.toast(err.message, 'danger');
+  }
+}
+
+async function companionCheck(ctx) {
+  if (!S) return;
+  try {
+    const res = await ctx.call('companion_check');
+    ctx.toast(res?.note || 'Không đọc được trạng thái Companion.', res?.installed ? 'live' : 'warn');
+  } catch (err) {
+    ctx.toast(err.message, 'danger');
+  }
+}
+
+/* ── trạng thái Android có cấu trúc (backend_id / mock / kết nối) ────────── */
+
+const BACKEND_LABEL = {
+  companion: 'Companion',
+  emu: 'Console giả lập (geo fix)',
+  cmd: 'cmd location (test provider)',
+};
+
+const MOCK_LABEL = {
+  true: 'Có thể được Android nhận diện (mock)',
+  false: 'Như GPS thật ở lớp giả lập',
+  unknown: 'Không xác định',
+  not_applicable: 'Nền tảng không có khái niệm mock',
+};
+
+function astatRow(box, key) {
+  let row = box.querySelector(`[data-astat="${key}"]`);
+  if (!row) {
+    row = S.ctx.el(`<div class="device-card__kv"><span></span>
+      <span class="device-card__val"></span></div>`);
+    row.dataset.astat = key;
+    box.append(row);
+  }
+  return row.querySelector('.device-card__val');
+}
+
+/**
+ * Vẽ snapshot từ Api.transport_status(). KHÔNG tự suy gì từ chuỗi trạng thái:
+ * mọi giá trị đều là trường có cấu trúc do backend trả.
+ */
+async function loadAndroidStatus() {
+  if (!S || S.platform !== 'android') return;
+  try {
+    const data = await S.ctx.call('transport_status');
+    if (!S) return;
+    paintAndroidStatus(data?.backend || null, data?.telemetry || {});
+  } catch {
+    /* im lặng: chưa chọn máy hoặc adb chưa có — các nút khác vẫn dùng được */
+  }
+}
+
+function paintAndroidStatus(backend, telemetry) {
+  if (!S) return;
+  const box = S.el.astatRows;
+  const set = (key, value) => { astatRow(box, key).textContent = value; };
+  const connected = Boolean(backend?.connected);
+  set('device', backend?.device_label
+    || S.selected?.name || S.selected?.id || 'chưa chọn máy');
+  set('backend', backend?.backend_id
+    ? (BACKEND_LABEL[backend.backend_id] || backend.backend_id)
+    : 'chưa chạy phiên nào');
+  set('mock', backend?.backend_id ? MOCK_LABEL[backend.mock_state] : '—');
+  set('link', connected
+    ? (backend.connection_type || 'đã nối') + ' · ổn định'
+    : 'chưa kết nối');
+  if (telemetry.reconnecting) {
+    set('link', `đang nối lại (lần thử ${telemetry.reconnect_attempts ?? '?'})`);
+  }
+
+  // Cảnh báo nổi bật khi backend giới hạn (cmd/companion) hoặc policy warn.
+  // Note auto-install (nếu có) đi kèm ở đây — KHÔNG toast khi connect.
+  const warn = backend?.detail?.fallback_warning
+    || (backend?.mock_state === 'true'
+      ? `Backend hiện tại là ${BACKEND_LABEL[backend.backend_id] || backend.backend_id} `
+        + '— Android có thể đánh dấu vị trí là Mock Location; một số ứng dụng '
+        + '(ví dụ app chia sẻ vị trí) có thể từ chối.'
+      : '');
+  const autoNote = backend?.detail?.auto_install_note || '';
+  const setupNotes = (backend?.detail?.setup_notes || []).join(' ');
+  S.el.androidWarnText.textContent =
+    [warn, autoNote, setupNotes].filter(Boolean).join(' ');
+  S.el.androidWarn.classList.toggle('hidden',
+    !(warn || autoNote || setupNotes));
+}
+
 /**
  * Không có API đọc lại LocationManager, nên 3 chip suy từ trạng thái engine:
  * đang phát trên Android → provider đã nhận toạ độ giả. Ghi rõ ở caption.
@@ -896,6 +1023,10 @@ function applyBusy() {
   for (const act of ['refresh', 'ios-refresh', 'android-refresh']) {
     const btn = S.el.root.querySelector(`[data-act="${act}"]`);
     if (btn) btn.disabled = busy;
+  }
+  // Nút Kết nối (cả cụm iOS lẫn Android) khoá khi bận/đang thử nối.
+  for (const btn of S.el.root.querySelectorAll('[data-act="test-connection"]')) {
+    btn.disabled = busy;
   }
   S.el.deepBtn.disabled = busy;
   S.el.wifiBtn.disabled = busy || S.pairing;

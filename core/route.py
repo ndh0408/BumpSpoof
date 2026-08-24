@@ -297,7 +297,8 @@ def _try_leg_once(url: str, b: Coord, name: str,
     return geom, _OK
 
 
-def _fetch_leg(a: Coord, b: Coord, profile: str, timeout: float) -> Optional[List[Coord]]:
+def _fetch_leg(a: Coord, b: Coord, profile: str, timeout: float,
+               engines: Optional[List[Tuple[str, str]]] = None) -> Optional[List[Coord]]:
     """
     Ask each engine in turn for the road geometry from a to b.
 
@@ -305,9 +306,14 @@ def _fetch_leg(a: Coord, b: Coord, profile: str, timeout: float) -> Optional[Lis
     transient and the leg's wall-clock budget lasts; anything permanent moves
     straight on to the next engine. Returns None when every engine is out of
     answers — the caller decides whether that means "ferry" or "failure".
+
+    `engines` overrides the default (OSRM → FOSSGIS) pair; a self-hosted OSRM
+    configured in Settings replaces the public demo server entirely.
     """
+    pairs = engines if engines is not None else \
+        [(OSRM_BASE, "OSRM"), (FOSSGIS_BASE, "FOSSGIS")]
     deadline = time.monotonic() + max(timeout, 1.0) * LEG_BUDGET_FACTOR
-    for base, name in ((OSRM_BASE, "OSRM"), (FOSSGIS_BASE, "FOSSGIS")):
+    for base, name in pairs:
         url = _leg_url(base, profile, a, b)
         for attempt in range(1, MAX_ATTEMPTS + 1):
             remaining = deadline - time.monotonic()
@@ -364,6 +370,8 @@ def snap_road(
     on_progress: Optional[Callable[[int, int], None]] = None,
     *,
     should_cancel: Optional[Callable[[], bool]] = None,
+    osrm_host: str = "",
+    fallback: bool = True,
 ) -> SnapResult:
     """
     Snap waypoints onto the road graph leg by leg and return dense geometry.
@@ -379,9 +387,26 @@ def snap_road(
     and never reported as ok, because half a route that looks whole is worse
     than none. Keyword-only with a default so every existing caller is
     unaffected.
+
+    `osrm_host` (Settings → Định tuyến) replaces the public demo server with
+    the user's own; `fallback=False` turns the FOSSGIS mirror off.
     """
     if len(waypoints) < 2:
         return SnapResult(points=list(waypoints))
+
+    use_default_pair = not osrm_host and fallback
+    engines_arg: Optional[List[Tuple[str, str]]] = None
+    if not use_default_pair:
+        engines_arg = []
+        base = osrm_host.strip().rstrip("/")
+        if base:
+            if not base.startswith(("http://", "https://")):
+                base = f"https://{base}"
+            engines_arg.append((base, "OSRM (tùy chỉnh)"))
+        else:
+            engines_arg.append((OSRM_BASE, "OSRM"))
+        if fallback:
+            engines_arg.append((FOSSGIS_BASE, "FOSSGIS"))
 
     legs = len(waypoints) - 1
 
@@ -410,7 +435,13 @@ def snap_road(
             cancelled = True
             break
         a, b = waypoints[i], waypoints[i + 1]
-        geom = _fetch_leg(a, b, profile, timeout)
+        if engines_arg is None:
+            # Default pair — call without the extra argument so monkeypatched
+            # _fetch_leg fakes in tests (and any subclass overriding it with
+            # the historical 4-arg signature) keep working.
+            geom = _fetch_leg(a, b, profile, timeout)
+        else:
+            geom = _fetch_leg(a, b, profile, timeout, engines_arg)
         if geom is None:
             # No road reaches it. That is normal for an island — you take the
             # ferry — so draw the crossing instead of calling it a failure.

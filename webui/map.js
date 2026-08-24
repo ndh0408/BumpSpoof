@@ -194,6 +194,8 @@ const STYLE = `
 .bs-wp--passed   { background: #11291E; border-color: ${C.live}; color: ${C.live}; }
 .bs-wp--upcoming { background: #0F2233; border-color: ${C.cyan}; color: ${C.cyan}; }
 .bs-wp--current  { background: #3B2B12; border-color: ${C.route}; color: ${C.route}; }
+.bs-wp--drag     { cursor: grab; }
+.bs-wp--drag:active { cursor: grabbing; }
 
 /* Position puck: heading cone, halo, dot. Sizes from design/spec/05-tu-do.md. */
 .bs-pos { position: relative; width: 18px; height: 18px; }
@@ -398,7 +400,8 @@ export function createMap(el, options = {}) {
   if (!(el instanceof HTMLElement)) {
     throw new TypeError('createMap(el, …): el phải là một phần tử DOM');
   }
-  const { tileUrl = DEFAULT_TILE_URL, onClick, onViewChange } = options;
+  const { tileUrl = DEFAULT_TILE_URL, onClick, onViewChange,
+          onWaypointDragend } = options;
 
   injectStyle();
 
@@ -498,26 +501,47 @@ export function createMap(el, options = {}) {
     if (!map) return;
     for (const marker of markers) map.removeLayer(marker);
     markers = [];
-    for (const wp of thinWaypoints(st.waypoints, markerBudget(map.getZoom()))) {
+    const budget = markerBudget(map.getZoom());
+    // Drag chỉ bật khi badge hiển thị 1:1 với waypoint thật (không bị thin):
+    // khi đã rút gọn thì index hiển thị không còn là index thật, và kéo một
+    // "đại diện" sẽ sửa nhầm điểm khác.
+    const draggable = st.waypoints.length <= budget
+      && typeof onWaypointDragend === 'function';
+    st.waypoints.forEach((wp, idx) => {
       // The label is a String() of a number and the state comes from a fixed
       // vocabulary, so this template holds nothing that came from outside.
       // Place names do NOT go in the markup — they go on `title`, which
       // Leaflet assigns as a property, never parsed as HTML.
       const icon = L.divIcon({
         className: '',
-        html: `<span class="bs-wp bs-wp--${wp.state}">${wp.label}</span>`,
+        html: `<span class="bs-wp bs-wp--${wp.state}${draggable
+          ? ' bs-wp--drag' : ''}">${wp.label}</span>`,
         iconSize: [20, 20],
         iconAnchor: [10, 10],
       });
-      markers.push(L.marker([wp.lat, wp.lon], {
+      const marker = L.marker([wp.lat, wp.lon], {
         icon,
         title: wp.name,
         keyboard: false,
         // Non-interactive: pointer-events pass through to the map, so dropping
-        // a new waypoint on top of an existing badge works.
-        interactive: false,
-      }).addTo(map));
-    }
+        // a new waypoint on top of an existing badge works. (Draggable badges
+        // below are the exception — they must catch their own pointer.)
+        interactive: !draggable,
+        draggable,
+        autoPan: true,
+      }).addTo(map);
+      if (draggable) {
+        marker.on('dragend', () => {
+          const ll = marker.getLatLng();
+          try {
+            onWaypointDragend(idx, ll.lat, ll.lng);
+          } catch (err) {
+            console.error('onWaypointDragend threw', err);
+          }
+        });
+      }
+      markers.push(marker);
+    });
   }
 
   function renderPosition() {

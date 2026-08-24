@@ -18,6 +18,9 @@ dependencies = [
     "tkintermapview>=1.29,<2",
     "requests>=2.31.0,<3",
     "pymobiledevice3>=10.1.0,<11",
+    # Giao diện web là mặc định: thiếu pywebview thì app không mở được cửa sổ
+    # (chỉ còn --tk). Nên là dependency cứng, không phải optional.
+    "pywebview>=4.0,<8",
 ]
 
 [project.optional-dependencies]
@@ -41,8 +44,29 @@ bumpspoof = "main:main"
 # Explicit, because flat-layout auto-discovery finds legacy/, packaging/ and
 # android_companion/ too and refuses to guess ("Multiple top-level packages
 # discovered in a flat-layout"). Those three are not part of the installed app.
-packages = ["core", "core.transport", "ui"]
-py-modules = ["main"]
+# The root modules matter as much as the packages: main.py imports tile_server
+# and ui_bridge by top-level name, so a wheel without them installs an app that
+# dies at launch ("Thiếu giao diện web"). webui/ ships as package data — see
+# [tool.setuptools.package-data] below and webui/__init__.py.
+packages = ["core", "core.transport", "ui", "webui"]
+py-modules = ["main", "ui_bridge", "tile_server"]
+
+[tool.setuptools.package-data]
+# The web UI is data, not code. tile_server.WEBUI_DIR resolves to
+# <site-packages>/webui in an installed copy (the package lands beside the
+# py-modules), so these files ARE the frontend for `pip install .` users.
+webui = [
+    "*.html",
+    "*.css",
+    "*.js",
+    "fonts/*",
+    "screens/*",
+    "vendor/*",
+    "vendor/images/*",
+]
+# The bundled companion APK rides the core package so a wheel finds it at the
+# same relative path as a checkout (see core/resources.py).
+core = ["resources/android/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "core.__version__" }

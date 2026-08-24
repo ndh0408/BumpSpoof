@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from .geo import Coord, destination
@@ -33,6 +34,33 @@ from .noise import GpsNoise
 from .route import Polyline
 
 DEFAULT_ALTITUDE = 10.0  # only used when no terrain profile is available
+
+
+@dataclass
+class StayProfile:
+    """
+    "Giữ vị trí lâu" — how STATIC mode behaves when the user wants a long hold.
+
+    Stay is NOT a second engine mode: it is STATIC plus this profile, so there
+    is still exactly one simulation worker and one cadence source. The timer
+    is informational by default — expiring shows a toast and playback keeps
+    holding the spot until the user presses Stop (`continue_after_timer`).
+    """
+
+    enabled: bool = False
+    #: Total hold time in seconds; None/<=0 means no limit (hold until Stop).
+    duration_seconds: Optional[float] = None
+    #: Seconds between fixes while holding. Slower than the moving tick on
+    #: purpose: nothing is moving, and some apps treat a stale fix as GPS loss,
+    #: so we refresh gently instead of hammering the link. Never touches the
+    #: ROUTE cadence, which keeps its own speed-based schedule.
+    tick_seconds: float = 1.5
+    #: Completion already announced? One toast per anchor, never per tick.
+    _announced: bool = False
+
+    def arm(self) -> None:
+        """Start (or restart) a hold: clear the announcement, keep settings."""
+        self._announced = False
 
 # A dropped link is normal on a long trip: the screen locks, WiFi roams, the
 # phone walks out of range. Give it minutes, not seconds, before declaring the
@@ -131,6 +159,27 @@ class SpoofEngine:
         # reconnect — see _reconnect().
         self._last_progress = 0.0
 
+        # ── stay + fix telemetry (all monotonic; single writer = the worker) ──
+        self.stay = StayProfile()
+        # Counters. `successful` counts confirmed fixes when the transport can
+        # ack (companion protocol v2), otherwise it counts *sent* fixes and is
+        # labelled best_effort — never presented as device-confirmed.
+        self.successful_fix_total = 0
+        self.failed_fix_total = 0
+        self.unconfirmed_fix_total = 0
+        self.consecutive_successful = 0
+        # Monotonic anchors.
+        self._fix_streak_anchor = 0.0     # start of the current success streak
+        self._stay_anchor = 0.0           # when the current target was chosen
+        self.last_success_monotonic = 0.0
+        # Reconnect visibility for the HUD ("Đang kết nối lại… lần thử N").
+        self.reconnecting = False
+        self.reconnect_attempts = 0
+        #: Absolute monotonic deadline while reconnecting; None = unlimited.
+        self._reconnect_deadline: Optional[float] = None
+        # Machine-readable reason for the most recent drop (ErrorCode.value).
+        self.last_error_code: str = ""
+
     # ── state machine ────────────────────────────────────────────────────────
 
     @property
@@ -197,6 +246,11 @@ class SpoofEngine:
             self._mode = Mode.STATIC
             self._joystick = (0.0, 0.0)
             self.noise.reset()
+            # A new target restarts the hold timer — stay_elapsed measures how
+            # long the USER has kept THIS spot, not how long the engine ran.
+            self._stay_anchor = time.monotonic()
+            if self.stay.enabled:
+                self.stay.arm()
 
     def configure_schedule(self, break_every_s: float = 0.0,
                            break_duration_s: float = 0.0,
@@ -274,6 +328,21 @@ class SpoofEngine:
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
+    def _reset_session_counters(self) -> None:
+        """Zero every per-run telemetry value. Caller must hold the lock."""
+        now = time.monotonic()
+        self.successful_fix_total = 0
+        self.failed_fix_total = 0
+        self.unconfirmed_fix_total = 0
+        self.consecutive_successful = 0
+        self._fix_streak_anchor = now
+        self._stay_anchor = now
+        self.last_success_monotonic = 0.0
+        self.reconnecting = False
+        self.reconnect_attempts = 0
+        self._reconnect_deadline = None
+        self.last_error_code = ""
+
     def start(self) -> bool:
         """
         Begin playback. Returns False if a run is already in progress.
@@ -289,6 +358,12 @@ class SpoofEngine:
             self._generation += 1
             generation = self._generation
             self._wake.clear()
+            # A new simulation session starts every counter from zero: totals,
+            # the fix streak, the hold timer and any stale drop reason from
+            # the previous run belong to that run, not this one.
+            self._reset_session_counters()
+            if self.stay.enabled:
+                self.stay.arm()
             thread = threading.Thread(
                 target=self._run, args=(generation,),
                 name=f"bumpspoof-engine-{generation}", daemon=True,
@@ -321,10 +396,12 @@ class SpoofEngine:
             thread = self._thread
             if self._state.is_terminal and thread is None:
                 self._state = EngineState.IDLE
+                self.reconnecting = False
                 return
             self._generation += 1          # every live worker is now stale
             self._set_state(EngineState.STOPPING)
             self._thread = None
+            self.reconnecting = False
         self._wake.set()
 
         if thread is not None and thread.is_alive() and thread is not threading.current_thread():
@@ -401,11 +478,15 @@ class SpoofEngine:
 
                 self._emit_update(noisy)
 
+                # Stay mode: announce once when the requested hold time is up,
+                # then KEEP holding — the timer informs, it does not stop.
+                self._check_stay_timer()
+
                 # Keep a steady send rate. Advancing an absolute deadline (as
                 # opposed to sleeping a fixed interval) means tunnel latency is
                 # absorbed rather than added, so the phone's speedometer stays
                 # honest over a long run.
-                tick = tick_for(noisy.get("speed", 0.0))
+                tick = self._current_tick(noisy)
                 next_due += tick
                 delay = next_due - time.monotonic()
                 if delay < -tick:
@@ -417,6 +498,37 @@ class SpoofEngine:
             self._finish(generation, f"Lỗi bộ điều khiển: {type(exc).__name__}: {exc}",
                          "error", EngineState.ERROR)
             raise
+
+    def _current_tick(self, noisy: dict) -> float:
+        """
+        Seconds until the next fix is due.
+
+        ROUTE/MANUAL keep the speed-driven cadence (`tick_for`). STATIC only
+        overrides it when a Stay profile asks for its gentler refresh rate —
+        the moving tick must never slow down because stay happens to be armed.
+        """
+        speed = noisy.get("speed", 0.0)
+        if (speed <= 0 and self.stay.enabled
+                and self.stay.tick_seconds > 0):
+            return max(MIN_TICK, float(self.stay.tick_seconds))
+        return tick_for(speed)
+
+    def _check_stay_timer(self) -> None:
+        """Toast once when the requested hold duration has elapsed."""
+        with self._lock:
+            if not self.stay.enabled or self.stay._announced:
+                return
+            duration = self.stay.duration_seconds
+            if not duration or duration <= 0 or self._stay_anchor <= 0.0:
+                return
+            elapsed = time.monotonic() - self._stay_anchor
+            if elapsed < duration:
+                return
+            self.stay._announced = True      # exactly one announcement per hold
+        # Deliberately kind "ok", never "done": "done" would make the bridge
+        # stop the run, and Stay's contract is to keep holding until Stop.
+        self._emit_state("Đã hoàn tất thời gian giữ vị trí — vẫn đang giữ. "
+                         "Bấm Dừng khi muốn khôi phục GPS thật.", "ok")
 
     def _push(self, noisy: dict, generation: int) -> Optional[bool]:
         """
@@ -435,10 +547,57 @@ class SpoofEngine:
         except Exception:
             # A transport that raises rather than returning False is still just
             # a dropped link as far as playback is concerned.
-            return False
+            ok = False
+        self._record_fix_outcome(ok)
         if ok:
             self._last_progress = time.monotonic()
         return ok
+
+    def _record_fix_outcome(self, ok: bool) -> None:
+        """
+        Feed the telemetry counters. One writer (the engine worker), reads are
+        lock-guarded in telemetry()/meta.
+
+        Ack-capable links split sent vs applied: only an acked fix counts as
+        successful; a rejection counts as failed and breaks the streak. Links
+        without acks count a successful SEND as best-effort — honest about what
+        we know, never pretending the phone confirmed anything.
+        """
+        now = time.monotonic()
+        with self._lock:
+            if not ok:
+                self.failed_fix_total += 1
+                self.consecutive_successful = 0
+                code = ""
+                status_fn = getattr(self.transport, "backend_status", None)
+                if callable(status_fn):
+                    try:
+                        code = str(status_fn().get("last_error_code") or "")
+                    except Exception:
+                        code = ""
+                if not code:
+                    from .transport.status import ErrorCode
+                    code = ErrorCode.DEVICE_DISCONNECTED.value
+                self.last_error_code = code
+                return
+            accepted = getattr(self.transport, "last_send_accepted", None)
+            supports_ack = bool(getattr(self.transport, "supports_ack", False))
+            if supports_ack and accepted is False:
+                # Sent fine but the phone refused it — a failure, not a fix.
+                self.failed_fix_total += 1
+                self.consecutive_successful = 0
+                from .transport.status import ErrorCode
+                self.last_error_code = ErrorCode.LOCATION_REJECTED.value
+                return
+            if supports_ack and accepted is None:
+                # No ack yet within the short wait: unconfirmed, not failed.
+                self.unconfirmed_fix_total += 1
+            else:
+                self.successful_fix_total += 1
+                if self.consecutive_successful == 0:
+                    self._fix_streak_anchor = now
+                self.consecutive_successful += 1
+                self.last_success_monotonic = now
 
     def _emit_update(self, noisy: dict) -> None:
         try:
@@ -613,7 +772,22 @@ class SpoofEngine:
                     "resting": resting, "traveled_m": self._traveled,
                     "length_m": length, "state": self._state.value,
                     "rest_reason": self._rest_reason,
-                    "rest_left_s": self._rest_left}
+                    "rest_left_s": self._rest_left,
+                    # Stay + fix telemetry — the HUD updates from these every
+                    # fix; the full snapshot lives in telemetry().
+                    "successful_fix_total": self.successful_fix_total,
+                    "failed_fix_total": self.failed_fix_total,
+                    "unconfirmed_fix_total": self.unconfirmed_fix_total,
+                    "consecutive_successful": self.consecutive_successful,
+                    "fix_counting":
+                        "ack" if getattr(self.transport, "supports_ack", False)
+                        else "best_effort",
+                    "stay_enabled": self.stay.enabled,
+                    "stay_elapsed_s": (max(0.0, time.monotonic() - self._stay_anchor)
+                                       if self.stay.enabled
+                                       and self._stay_anchor > 0.0 else 0.0),
+                    "reconnecting": self.reconnecting,
+                    "reconnect_attempts": self.reconnect_attempts}
 
     def _reconnect(self, generation: int) -> bool:
         """
@@ -639,16 +813,27 @@ class SpoofEngine:
             if self._generation != generation:
                 return False
             self._set_state(EngineState.RECONNECTING)
+            # Telemetry: the link is down and we are working on it. The fix
+            # streak is broken by definition — reconnecting succeeded later
+            # starts a fresh one — but stay_elapsed keeps counting: the user
+            # still wants THIS spot held, and a blip must not restart their
+            # hold timer.
+            self.consecutive_successful = 0
+            self.reconnecting = True
 
         delay = RECONNECT_BASE_DELAY
         anchor = self._last_progress or time.monotonic()
         budget = self.reconnect_budget_s
         deadline = None if budget is None or budget <= 0 else anchor + budget
+        with self._lock:
+            self._reconnect_deadline = deadline
         attempt = 0
         while deadline is None or time.monotonic() < deadline:
             if not self._is_current(generation):
                 return False
             attempt += 1
+            with self._lock:
+                self.reconnect_attempts = attempt
             if deadline is None:
                 detail = "tự nối lại tới khi bấm dừng"
             else:
@@ -683,7 +868,60 @@ class SpoofEngine:
                     if self._generation != generation:
                         return False
                     self._set_state(EngineState.RUNNING)
+                    self.reconnecting = False
+                    self._reconnect_deadline = None
                 self._emit_state(f"Đã kết nối lại (lần {attempt}). Đi tiếp.", "ok")
                 return True
             delay = min(delay * RECONNECT_BACKOFF, RECONNECT_MAX_DELAY)
+        with self._lock:
+            self.reconnecting = False
         return False
+
+    # ── telemetry ─────────────────────────────────────────────────────────────
+
+    def telemetry(self) -> dict:
+        """
+        One live snapshot for the HUD: hold timer, fix counters, link state.
+
+        All durations come from time.monotonic() so a wall-clock change (NTP
+        sync, DST, the user dragging the clock) cannot bend them. Transport
+        details are merged by the caller (ui_bridge), which knows which
+        backend_status() to ask.
+        """
+        now = time.monotonic()
+        with self._lock:
+            stay = self.stay
+            duration = stay.duration_seconds if stay.enabled else None
+            stay_elapsed = (now - self._stay_anchor
+                            if self._stay_anchor > 0.0 and stay.enabled else 0.0)
+            stay_remaining = None
+            if duration and duration > 0:
+                stay_remaining = max(0.0, duration - stay_elapsed)
+            continuous_fix_s = (now - self._fix_streak_anchor
+                                if self.consecutive_successful > 0 else 0.0)
+            since_last_fix = (now - self.last_success_monotonic
+                              if self.last_success_monotonic > 0.0 else None)
+            reconnect_left = None
+            if self.reconnecting and self._reconnect_deadline is not None:
+                reconnect_left = max(0.0, self._reconnect_deadline - now)
+            return {
+                "state": self._state.value,
+                "mode": self._mode,
+                "successful_fix_total": self.successful_fix_total,
+                "failed_fix_total": self.failed_fix_total,
+                "unconfirmed_fix_total": self.unconfirmed_fix_total,
+                "consecutive_successful": self.consecutive_successful,
+                "fix_counting":
+                    "ack" if getattr(self.transport, "supports_ack", False)
+                    else "best_effort",
+                "seconds_since_last_fix": since_last_fix,
+                "continuous_fix_s": continuous_fix_s,
+                "stay_enabled": stay.enabled,
+                "stay_duration_s": duration,
+                "stay_elapsed_s": max(0.0, stay_elapsed),
+                "stay_remaining_s": stay_remaining,
+                "reconnecting": self.reconnecting,
+                "reconnect_attempts": self.reconnect_attempts,
+                "reconnect_remaining_s": reconnect_left,   # None = unlimited
+                "last_error_code": self.last_error_code,
+            }

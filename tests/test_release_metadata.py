@@ -158,3 +158,73 @@ def test_installer_app_mutex_matches_the_one_the_app_creates(iss_text):
         f"mutex name drift: main.py says {m.group(1)!r}, installer.iss says {iss_mutex!r}. "
         f"If they differ the installer can never detect a running BumpSpoof."
     )
+
+
+# ── packaging metadata (Phase 0 of v2.1 hardening) ──────────────────────────
+
+
+def _pyproject() -> dict:
+    import tomllib
+
+    with open(os.path.join(REPO_ROOT, "pyproject.toml"), "rb") as fh:
+        return tomllib.load(fh)
+
+
+def test_wheel_ships_every_top_level_module_main_imports():
+    """main.py imports tile_server and ui_bridge by top-level name; a wheel
+    without them installs an app that dies at launch with 'Thiếu giao diện web'.
+    This is exactly how the first `pip install .` copy failed."""
+    pyproject = _pyproject()
+    modules = set(pyproject["tool"]["setuptools"].get("py-modules", []))
+    for mod in ("main", "ui_bridge", "tile_server"):
+        assert mod in modules, (
+            f"pyproject [tool.setuptools] py-modules must include {mod!r} — "
+            f"main.py imports it at module scope"
+        )
+
+
+def test_wheel_bundles_webui_assets_as_package_data():
+    """The web UI must ship inside the wheel: tile_server.WEBUI_DIR resolves to
+    <site-packages>/webui in an installed copy."""
+    pyproject = _pyproject()
+    packages = set(pyproject["tool"]["setuptools"].get("packages", []))
+    assert "webui" in packages, "webui/ must be listed in packages so its data installs"
+    data = pyproject["tool"]["setuptools"].get("package-data", {}).get("webui", [])
+    patterns = " ".join(data)
+    for needed in ("*.html", "*.css", "*.js", "fonts/", "screens/", "vendor/"):
+        base = needed.rstrip("/")
+        assert base.replace("*", "") and (needed in patterns or base in data or
+                                          any(p.startswith(base) for p in data)), (
+            f"package-data for 'webui' should cover {needed!r} (got: {data})"
+        )
+    assert os.path.isfile(os.path.join(REPO_ROOT, "webui", "__init__.py")), (
+        "webui/__init__.py missing — without it setuptools does not install "
+        "the tree as a package and the wheel ships no frontend"
+    )
+
+
+def test_pywebview_is_a_hard_dependency():
+    """The default UI opens through pywebview; leaving it out of dependencies
+    made a clean `pip install .` print 'Thiếu pywebview' and exit 2."""
+    deps = _pyproject()["project"].get("dependencies", [])
+    assert any(d.split(">")[0].split("<")[0].strip().startswith("pywebview")
+               for d in deps), (
+        "pywebview must be in [project] dependencies — the web UI is the default"
+    )
+    req = open(os.path.join(REPO_ROOT, "requirements.txt"), encoding="utf-8").read()
+    assert "pywebview" in req, "requirements.txt must list pywebview too"
+
+
+def test_companion_gradle_version_matches_core_version():
+    """android_companion/app/build.gradle.kts carries versionName as a
+    hand-maintained copy of core.__version__, same rule as installer.iss."""
+    gradle = os.path.join(REPO_ROOT, "android_companion", "app", "build.gradle.kts")
+    if not os.path.exists(gradle):
+        pytest.skip("android_companion Gradle project not present yet")
+    src = open(gradle, encoding="utf-8").read()
+    m = re.search(r'versionName\s*=\s*"([^"]+)"', src)
+    assert m, "build.gradle.kts has no versionName"
+    assert m.group(1) == core.__version__, (
+        f"version drift: companion build.gradle.kts says {m.group(1)!r}, "
+        f"core/__init__.py says {core.__version__!r}"
+    )

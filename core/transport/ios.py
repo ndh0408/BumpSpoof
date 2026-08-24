@@ -32,6 +32,7 @@ import time
 from typing import Optional
 
 from .base import BaseTransport
+from .status import BackendId, ErrorCode, MockState, TransportStatus
 
 # ── imports that degrade gracefully on older / partial installs ──────────────
 
@@ -190,6 +191,49 @@ class IOSTransport(BaseTransport):
 
     def status(self) -> str:
         return self._error or self._status
+
+    def backend_status(self) -> dict:
+        """
+        Structured iOS link state, honest about what the transport can know.
+
+        Error keywords from pymobiledevice3 map to stable codes so the HUD can
+        say "Đang chờ iPhone được mở khóa" instead of a raw exception name —
+        the engine's reconnect loop reads this on every failed push.
+        """
+        err = f"{self._error} {self._status}"
+        connected = self._sim is not None
+        if "lock" in err.lower() or "password" in err.lower() \
+                or "pair" in err.lower():
+            code = ErrorCode.IOS_DEVICE_LOCKED
+        elif "ddi" in err.lower() or "developer image" in err.lower() \
+                or "mount" in err.lower():
+            code = ErrorCode.IOS_DDI_NOT_MOUNTED
+        elif self._error:
+            code = ErrorCode.IOS_TUNNEL_DROPPED
+        else:
+            code = None
+        detail = {"mode": self.mode, "legacy_backend": bool(self._legacy),
+                  "fixes_accepted": self._pushed}
+        if self.wifi_ip:
+            # Last-known endpoint helps debugging, but an IP is private under
+            # our sanitizer policy — show it truncated.
+            ip = self.wifi_ip.rsplit(".", 1)
+            detail["wifi_endpoint"] = (ip[0] + ".x" if len(ip) == 2
+                                       else "wifi")
+        return TransportStatus(
+            platform="ios",
+            backend_id=(BackendId.IOS_DTSIMULATE.value if self._legacy
+                        else BackendId.IOS_DVT.value) if connected else None,
+            connection_type=("wifi" if self.mode == "wifi" else "usb"),
+            mock_state=MockState.NOT_APPLICABLE,
+            connected=connected,
+            healthy=connected and not self._error,
+            supports_ack=True,      # DVT pushes are confirmed by the service
+            device_label="iPhone",
+            last_error_code=code.value if code else "",
+            last_error_message=(self._error or ""),
+            detail=detail,
+        ).to_dict()
 
     @property
     def version(self) -> str:

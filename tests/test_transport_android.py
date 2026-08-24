@@ -54,8 +54,13 @@ def test_send_location_serializes_json(monkeypatch):
     ok = t.send_location(10.5, 106.5, alt=15.0, accuracy=7.0, bearing=90.0, speed=2.5)
     assert ok
     payload = json.loads(fake.sent.decode().strip())
-    assert payload == {"lat": 10.5, "lon": 106.5, "alt": 15.0,
-                       "accuracy": 7.0, "bearing": 90.0, "speed": 2.5}
+    # Protocol v2 frame: type + fix_id ride along the v1 numeric fields, which
+    # is what keeps old companions parsing new frames untouched.
+    assert payload["type"] == "set_location"
+    assert payload["fix_id"] >= 1
+    assert payload["lat"] == 10.5 and payload["lon"] == 106.5
+    assert payload["alt"] == 15.0 and payload["accuracy"] == 7.0
+    assert payload["bearing"] == 90.0 and payload["speed"] == 2.5
 
 
 def test_send_location_drop_clears_socket(monkeypatch):

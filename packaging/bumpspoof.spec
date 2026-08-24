@@ -28,6 +28,10 @@ for pkg in ("customtkinter", "tkintermapview", "pymobiledevice3", "pytun_pmd3",
 # build is exactly that _internal directory, so source and destination agree.
 datas += [("../webui", "webui")]
 
+# The companion APK rides core/resources/android (see core/resources.py);
+# frozen builds must ship it too or auto-install silently degrades.
+datas += [("../core/resources/android", "core/resources/android")]
+
 # pymobiledevice3 pulls these dynamically depending on the transport in use.
 hiddenimports += [
     "pymobiledevice3.remote.userspace_tunnel",

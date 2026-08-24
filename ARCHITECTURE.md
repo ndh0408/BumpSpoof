@@ -353,3 +353,42 @@ Ghi ở đây để khỏi ai tưởng là đã có:
 - **`legacy/` là code chết**, giữ lại để tham khảo, có chốt chặn không cho chạy.
 
 Xem `KNOWN_LIMITATIONS.md` để biết giới hạn về hành vi.
+
+
+---
+
+## 10. Bổ sung v2.1 — production hardening
+
+### Trạng thái transport có cấu trúc (`core/transport/status.py`)
+
+Trước 2.1, ba nơi (màn Thiết bị, Doctor, log) mỗi nơi tự đọc `_mode` private
+hoặc parse chuỗi `status()`. Giờ một dataclass `TransportStatus` trả dict chuẩn:
+`backend_id / mock_state / connection_type / connected / healthy / supports_ack /
+last_error_code…`. Mọi transport expose qua `backend_status()`; bridge gom thành
+một snapshot duy nhất cho UI + debug bundle.
+
+Nguyên tắc trung thực: mock_state mô tả **hệ điều hành đánh dấu fix thế nào**
+(companion/cmd → TRUE vì test provider; emu → FALSE vì nạp tầng phần cứng;
+iOS → NOT_APPLICABLE), không tuyên bố "che được" bất cứ thứ gì.
+
+### Stay mode = STATIC + StayProfile
+
+Không có EngineMode thứ tư. `StayProfile` (duration/tick) gắn vào STATIC; timer
+đo bằng `time.monotonic()` với hai mốc độc lập: `stay_anchor` (reset khi đổi
+target hoặc phiên mới) và `_fix_streak_anchor` (reset khi gửi/ACK thất bại hoặc
+reconnect). Rớt kết nối không reset stay_elapsed — đúng kỳ vọng người dùng.
+Hết giờ chỉ toast một lần rồi tiếp tục giữ; Dừng mới kết thúc.
+
+### Companion protocol v2
+
+`hello/hello_ack` khi nối; mỗi fix v2 có `fix_id` và nhận `ack|error` từ reader
+thread. Frame v1 (không envelope) vẫn parse được nhờ cùng các khoá số — tương
+thích ngược cả hai chiều. `supports_ack` quyết định telemetry đếm `ack` hay ghi
+nhãn `best_effort`; hai khái niệm "đã gửi" và "đã áp dụng" không bị trộn.
+
+### Luồng sự kiện giữ nguyên bất biến
+
+Engine thread không đụng WebView/Tk: mọi push đi qua `UiBus` (hàng đợi +
+coalesce) hoặc `ui/dispatcher.py`. Generation guard của engine vẫn là rào chắn
+worker cũ sau Stop; telemetry chỉ đọc thêm dưới lock, một writer (worker) duy
+nhất.

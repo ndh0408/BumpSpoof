@@ -150,6 +150,9 @@ function mount(ctx) {
         <button class="btn" type="button" data-act="snap">
           ${ctx.icon('route', 'btn__icon')}<span data-ref="snap-label">Bám đường ngay</span>
         </button>
+        <button class="btn" type="button" data-act="reverse"
+                title="Đảo ngược hướng tuyến (có hoàn tác)">
+          ${ctx.icon('move', 'btn__icon')}Đảo ngược tuyến</button>
         <div class="route-snap hidden" data-ref="snap-box">
           <div class="progress"><div class="progress__fill" data-ref="snap-fill"></div></div>
           <span class="route-snap__text" data-ref="snap-text"></span>
@@ -299,6 +302,9 @@ function wireEvents(root) {
       if (row) removeWaypoint(Number(row.dataset.idx));
       return;
     }
+    // Nút chèn điểm giữa cũng nằm trong row (stopPropagation đã chặn, nhưng
+    // guard này giữ an toàn nếu DOM thay đổi).
+    if (e.target.closest('.route-wp-insert')) return;
     const row = e.target.closest('.waypoint-row');
     if (row && !e.target.closest('.waypoint-row__grip')) {
       centerOnWaypoint(Number(row.dataset.idx));
@@ -386,6 +392,7 @@ async function runAction(act, btn) {
       case 'load-tour': await loadTour(); break;
       case 'delete-tour': await deleteTour(); break;
       case 'snap': await toggleSnap(); break;
+      case 'reverse': await reverseRoute(); break;
       case 'import': await importRoute(); break;
       case 'export': await exportRoute(); break;
       case 'paste':
@@ -489,6 +496,53 @@ async function moveWaypoint(from, to) {
     pushHistory(prev);
     S.tourName = null;
     applyRoute(payload);
+    maybeAutoSnap(payload);
+  } catch (err) {
+    if (alive(gen)) ctx.toast(err.message, 'danger');
+  }
+}
+
+/** Chèn điểm giữa hai điểm: đặt tại trung điểm, index = idx+1 (có undo). */
+async function insertWaypointAfter(idx) {
+  const { ctx } = S;
+  const gen = S.gen;
+  const wps = S.route?.waypoints ?? [];
+  const a = wps[idx];
+  const b = wps[idx + 1];
+  if (!a || !b) return;
+  try {
+    const prev = snapshotOf(wps);
+    const payload = await ctx.call(
+      'add_waypoint', (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, idx + 1);
+    if (!alive(gen)) return;
+    pushHistory(prev);
+    S.tourName = null;
+    applyRoute(payload);
+    maybeAutoSnap(payload);
+  } catch (err) {
+    if (alive(gen)) ctx.toast(err.message, 'danger');
+  }
+}
+
+/** Đảo ngược hướng tuyến (REVERSE — có undo; redo tự xoá như mọi edit mới). */
+async function reverseRoute() {
+  const { ctx } = S;
+  const gen = S.gen;
+  const wps = S.route?.waypoints ?? [];
+  if (wps.length < 2) {
+    ctx.toast('Cần ít nhất 2 điểm để đảo ngược.', 'info', 3000);
+    return;
+  }
+  try {
+    const prev = snapshotOf(wps);
+    const payload = await ctx.call('set_waypoints',
+      [...wps].map((p) => [p[0], p[1]]).reverse());
+    if (!alive(gen)) return;
+    pushHistory(prev);
+    S.tourName = null;
+    applyRoute(payload);
+    maybeAutoSnap(payload);
+    ctx.toast('Đã đảo ngược hướng tuyến.', 'live', 3000);
   } catch (err) {
     if (alive(gen)) ctx.toast(err.message, 'danger');
   }
@@ -757,15 +811,30 @@ function syncSnapUi() {
 
 /* ── sự kiện tuyến & tiến độ từ bus ──────────────────────────────────────── */
 
-/** Shell chấm điểm trên bản đồ (add_waypoint) rồi phát 'route' với payload. */
+/** Shell chấm điểm trên bản đồ (add_waypoint) rồi phát 'route' với payload.
+ *  Kéo badge waypoint (move_waypoint_coord) cũng về qua đây — history ghi cả
+ *  thay đổi toạ độ, không chỉ đổi SỐ điểm; sau đó tự bám đường lại (sig chống
+ *  lặp chính là debounce: mỗi hình dạng tuyến chỉ snap đúng một lần). */
 function onRouteEvent(payload) {
   if (!S || !payload || !Array.isArray(payload.waypoints)) return;
   const prev = S.route?.waypoints ?? [];
-  if (payload.waypoints.length !== prev.length) {
+  const next = payload.waypoints;
+  const countChanged = next.length !== prev.length;
+  let coordsChanged = false;
+  if (!countChanged) {
+    for (let i = 0; i < next.length; i += 1) {
+      if (next[i][0] !== prev[i][0] || next[i][1] !== prev[i][1]) {
+        coordsChanged = true;
+        break;
+      }
+    }
+  }
+  if (countChanged || coordsChanged) {
     pushHistory(prev);
     S.tourName = null;
   }
   applyRoute(payload);
+  maybeAutoSnap(payload);
 }
 
 /**
@@ -947,6 +1016,8 @@ function renderWaypoints() {
 
 function buildWpRow(idx, wp, state) {
   const { ctx, fmt } = S;
+  const wps = S.route?.waypoints ?? [];
+  const isLast = idx >= wps.length - 1;
   const row = ctx.el(`
     <div class="waypoint-row" draggable="true">
       <span class="waypoint-row__grip" title="Kéo để đổi thứ tự">${ctx.icon('grip-vertical')}</span>
@@ -955,6 +1026,9 @@ function buildWpRow(idx, wp, state) {
         <span class="waypoint-row__coord"></span>
         <span class="waypoint-row__note"></span>
       </span>
+      <button class="route-wp-insert" type="button" ${isLast ? 'disabled' : ''}
+              title="Chèn điểm giữa điểm này và điểm kế tiếp"
+              aria-label="Chèn điểm sau vị trí ${idx + 2}">${ctx.icon('plus')}</button>
       <button class="route-wp-x" type="button" title="Xoá điểm này">${ctx.icon('x')}</button>
     </div>`);
   row.dataset.idx = String(idx);
@@ -967,6 +1041,13 @@ function buildWpRow(idx, wp, state) {
         : state === 'upcoming' ? 'sắp tới' : '';
   if (state === 'passed') row.classList.add('waypoint-row--passed');
   if (state === 'current') row.classList.add('route-wp--current');
+  const ins = row.querySelector('.route-wp-insert');
+  if (!isLast) {
+    ins.addEventListener('click', (e) => {
+      e.stopPropagation();
+      insertWaypointAfter(idx);
+    });
+  }
   return row;
 }
 

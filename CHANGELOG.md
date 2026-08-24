@@ -7,6 +7,81 @@ Version chỉ định nghĩa ở một chỗ: `core/__init__.py`.
 
 ---
 
+## [2.1.0] — Production hardening
+
+### Sửa lỗi quan trọng
+
+- **Companion chỉ bơm vào provider `gps`.** Ứng dụng đọc vị trí qua Google Play
+  Services dùng provider `fused`, nên chúng không hề thấy vị trí mô phỏng: app
+  báo "đã kết nối", `dumpsys location` cho thấy `fused` và `network` là `null`.
+  Nghịch lý là backend dự phòng `cmd location` (kém hơn) lại phủ đủ cả ba.
+  Companion nay chiếm `gps` + `network` + `fused`, bơm vào từng provider một và
+  chỉ coi là hỏng khi **không** provider nào nhận. Đo trên Android 14: cả bốn
+  provider (kể cả `passive`) đổi theo.
+- **APK companion chưa từng được commit.** `.gitignore` có `*.apk` nên
+  `git add` bỏ qua im lặng — commit "bundle companion apk" thực tế chỉ sửa
+  `build.gradle.kts`. Bản checkout vì thế có nút "Cài Companion" chết. Nay có
+  dòng phủ định cho đúng đường dẫn đó và APK đã nằm trong repo; có test canh.
+- **Danh sách thiết bị Android chỉ hiện serial.** `emulator-5554` không cho
+  biết đó là máy nào; nay đọc `model:` từ `adb devices -l` và hiện tên máy
+  (giá trị lấy từ thiết bị nên được lọc + giới hạn độ dài).
+
+### Thêm
+
+- **Phủ provider trong chẩn đoán**: companion báo về danh sách provider nó
+  chiếm được trong `hello_ack`; Doctor có dòng **Phủ provider**, cảnh báo khi
+  thiếu `fused` thay vì để người dùng tự đoán vì sao app khác không thấy.
+- **Mở Maps kiểm tra**: nút trên thanh hành động gửi intent `geo:` sang máy
+  Android để mắt thường xác nhận; iPhone không có đường tương đương nên hiện
+  hướng dẫn kèm toạ độ thay vì giả vờ đã mở.
+- **Gradle wrapper cho companion** (`android_companion/gradlew`, ghim Gradle
+  8.14): build lại được bằng đúng một lệnh, không cần cài Gradle sẵn.
+- **Trạng thái transport có cấu trúc** (`core/transport/status.py`): BackendId,
+  MockState, ErrorCode + câu tiếng Việt cho người dùng. UI/Doctor/log cùng đọc
+  một hình dạng thay vì `_mode` private hay parse chuỗi.
+- **Giữ vị trí lâu (Stay)**: STATIC + StayProfile — preset 3/5/10 phút/không
+  giới hạn, tick ~1,5 s, hết giờ toast rồi tiếp tục giữ tới khi Dừng. Timer đo
+  bằng `time.monotonic()`; rớt kết nối không reset đồng hồ giữ vị trí.
+- **Telemetry phiên chạy**: số fix thành công/thất bại/chưa xác nhận, chuỗi fix
+  liên tục, tuổi fix gần nhất, trạng thái reconnect (lần thử + ngân sách còn
+  lại hoặc vô hạn). Backend có ACK thì đếm fix đã áp; không thì ghi rõ
+  `best_effort`.
+- **Companion protocol v2**: bắt tay `hello/hello_ack`, ACK/error từng fix,
+  giới hạn khung 64 KB, bind loopback trên máy Android, JSON lỗi không làm sập
+  service; tương thích ngược frame v1 (bỏ qua type/fix_id).
+- **Tự cài Companion**: thiếu companion mà build có APK đi kèm thì tự
+  `adb install -r`; nút Cài/Kiểm tra Companion và Mở Developer Options ở màn
+  Thiết bị.
+- **Chính sách fallback Android**: `auto | warn | strict` — strict không tự rơi
+  vào `cmd location`.
+- **Doctor theo nền tảng** (`android_diagnostics` / `ios_diagnostics`) với mức
+  `UNKNOWN` trung thực cho mục ROM/iOS không kiểm từ xa được.
+- **Wizard schema v2** (`~/.bumpspoof/wizard.json`): hoàn thành theo từng nền
+  tảng, migrate boolean cũ, có "Chạy lại hướng dẫn".
+- **Waypoint editor hoàn thiện**: kéo badge waypoint trên bản đồ (chỉ gọi API
+  sau dragend), chèn điểm giữa hai điểm, đảo ngược tuyến — tất cả có undo/redo.
+- **Gói debug đã lọc** (`Xuất gói debug`): ZIP chứa doctor + trạng thái
+  transport + settings whitelist + đuôi log; loại UDID/IP/serial/secret.
+- **Preset môi trường GPS** (Thành phố/Nông thôn/Trong nhà/Tắt/Tùy chỉnh) đặt
+  nhiễu mặc định; cài đặt mới: chính sách fallback, mặc định Stay, nhịp Stay.
+
+### Đổi
+
+- **Packaging**: wheel giờ ship `ui_bridge`/`tile_server` + toàn bộ `webui/`
+  (giao diện web chạy được ngay sau `pip install .`), pywebview là dependency
+  cứng, APK companion đi kèm qua package data.
+- **Version 2.1.0** đồng bộ: core ↔ installer ↔ companion gradle (có test chặn
+  drift).
+- OSRM host/tuỳ chọn fallback/timeout trong Cài đặt giờ **có tác dụng thật**
+  (truyền vào `snap_road`); trước đây chỉ ghi settings rồi bị bỏ qua.
+
+### An toàn & trung thực
+
+- Không tuyên bố companion = `isMock=false`; trạng thái mock báo đúng bản chất
+  test-provider của từng backend.
+- Tách "fix đã gửi" khỏi "fix điện thoại đã áp dụng" (ACK) — không đếm best-
+  effort như confirmed.
+
 ## [Chưa phát hành]
 
 ### Giao diện mới (pywebview + WebView2)

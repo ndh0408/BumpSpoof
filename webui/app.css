@@ -3156,6 +3156,33 @@ body.is-fullscreen .panel__body {
   height: 14px;
 }
 
+.route-wp-insert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  transition: background 110ms var(--ease), color 110ms var(--ease);
+}
+
+.route-wp-insert:hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.route-wp-insert:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.route-wp-insert svg {
+  width: 14px;
+  height: 14px;
+}
+
 /* Điểm "đang tới" — bản vẽ dùng #241D12 / #5C4620 / #3B2B12, không có token;
    cả ba là màu `route` pha loãng trên nền bg-root, nên viết bằng color-mix
    thay vì thêm ba hex mới. Selector ghép .waypoint-row.route-wp--current để

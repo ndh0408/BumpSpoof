@@ -34,7 +34,19 @@ const DEF = {
   prefer_wifi: true,
   deep_scan: true,
   remember_device: true,
+  android_fallback_policy: 'warn',
+  gps_env: 'city',
+  stay_minutes: 5,
+  stay_tick_s: 1.5,
 };
+
+/** Preset môi trường GPS → nhiễu mặc định (khớp core/noise resolve_sigma). */
+const GPS_ENV = [
+  ['city', 'Thành phố', 4.0],
+  ['rural', 'Nông thôn', 2.0],
+  ['indoor', 'Trong nhà', 8.0],
+  ['off', 'Tắt nhiễu', 0.0],
+];
 
 /* Thang ba Stepper — đính chính §9: timeout 5–60 s · retry 0–5 · reconnect
    5–120 phút bước 5. */
@@ -42,6 +54,8 @@ const STEP_CFG = {
   leg_timeout_s: { min: 5, max: 60, step: 1, unit: 's' },
   leg_retries: { min: 0, max: 5, step: 1, unit: 'lần' },
   auto_reconnect_min: { min: 0, max: 1440, step: 30, unit: 'phút' },
+  stay_minutes: { min: 0, max: 120, step: 1, unit: 'phút' },
+  stay_tick_s: { min: 0.5, max: 10, step: 0.5, unit: 's' },
 };
 
 /* ── vòng đời ────────────────────────────────────────────────────────────── */
@@ -57,6 +71,7 @@ function mount(ctx) {
 
   ctx.panel.append(
     buildHead(ctx),
+    buildSimulation(ctx),
     buildRouting(ctx),
     buildMap(ctx),
     buildElevation(ctx),
@@ -65,6 +80,53 @@ function mount(ctx) {
     buildAppearance(ctx),
   );
   populate();
+}
+
+/* ── 1b. MÔ PHỎNG (mặc định Stay + môi trường GPS) ───────────────────────── */
+
+function buildSimulation(ctx) {
+  const el = ctx.el(`
+    <section class="section">
+      <p class="section-label">Mô phỏng &amp; GPS</p>
+      <div class="select">
+        <select class="select__control" data-ref="gps-env"
+                aria-label="Môi trường GPS">
+          ${GPS_ENV.map(([value, label]) =>
+            `<option value="${value}">${label}</option>`).join('')}
+          <option value="custom">Tùy chỉnh</option>
+        </select>
+        ${ctx.icon('chevron-down', 'select__chevron')}
+      </div>
+      <p class="settings-hint">Preset đặt mức nhiễu GPS mặc định: thành phố
+        ~4 m, nông thôn ~2 m, trong nhà ~8 m. «Tùy chỉnh» giữ nguyên số hiện
+        tại — chỉnh chi tiết ở màn Mô phỏng.</p>
+      ${stepperTpl(ctx, 'stay_minutes', 'Giữ vị trí mặc định')}
+      ${stepperTpl(ctx, 'stay_tick_s', 'Nhịp refresh khi giữ vị trí')}
+      <p class="settings-hint">«Giữ vị trí mặc định» là thời gian Stay gợi ý
+        khi bấm Giữ vị trí; 0 = không giới hạn.</p>
+    </section>`);
+
+  const sel = el.querySelector('[data-ref="gps-env"]');
+  const render = () => {
+    sel.value = String(S.current.gps_env ?? 'city');
+  };
+  sel.addEventListener('change', () => {
+    if (!S) return;
+    const env = sel.value;
+    S.current.gps_env = env;
+    const preset = GPS_ENV.find(([value]) => value === env);
+    if (preset) {
+      // Preset đặt luôn noise_m — một cú save cho cả hai khoá.
+      S.current.noise_m = preset[2];
+      save(ctx, { gps_env: env, noise_m: preset[2] });
+    } else {
+      save(ctx, { gps_env: env });           // custom: giữ số tay
+    }
+  });
+  S.renders.push(render);
+  wireStepper(ctx, el, 'stay_minutes');
+  wireStepper(ctx, el, 'stay_tick_s');
+  return el;
 }
 
 async function refresh(ctx) {
@@ -284,12 +346,34 @@ function buildConnection(ctx) {
       ${stepperTpl(ctx, 'auto_reconnect_min', 'Tự nối lại tối đa')}
       <p class="settings-hint">Khi công tắc trên bật, giới hạn phút được bỏ qua.
         Tắt công tắc nếu muốn app tự dừng sau thời gian đã chọn.</p>
+      <div class="select">
+        <select class="select__control" data-ref="fallback-policy"
+                aria-label="Chính sách fallback Android">
+          <option value="warn">Cảnh báo khi phải dùng backend hạn chế</option>
+          <option value="auto">Tự chọn backend tốt nhất (im lặng)</option>
+          <option value="strict">Không tự rơi vào cmd location</option>
+        </select>
+        ${ctx.icon('chevron-down', 'select__chevron')}
+      </div>
+      <p class="settings-hint">Chính sách fallback áp cho Android: backend cuối
+        (cmd location) cho vị trí mang cờ mock. «Strict» chặn rơi tự động vào
+        backend đó — chọn Companion/console thay thế.</p>
       ${switchTpl('deep_scan', 'Quét TCP dải /24 khi mDNS im')}
       ${switchTpl('remember_device', 'Nhớ thiết bị &amp; địa chỉ WiFi')}
     </section>`);
   wireSwitch(ctx, el, 'reconnect_forever');
   wireSwitch(ctx, el, 'prefer_wifi');
   wireStepper(ctx, el, 'auto_reconnect_min');
+  const polSel = el.querySelector('[data-ref="fallback-policy"]');
+  const renderPol = () => {
+    polSel.value = String(S.current.android_fallback_policy ?? 'warn');
+  };
+  polSel.addEventListener('change', () => {
+    if (!S) return;
+    S.current.android_fallback_policy = polSel.value;
+    save(ctx, { android_fallback_policy: polSel.value });
+  });
+  S.renders.push(renderPol);
   wireSwitch(ctx, el, 'deep_scan');
   wireSwitch(ctx, el, 'remember_device');
   return el;

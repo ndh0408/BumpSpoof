@@ -16,6 +16,9 @@ customtkinter>=5.2.2,<7
 tkintermapview>=1.29,<2
 requests>=2.31.0,<3
 
+# Giao diện web (mặc định). Bounds kept in sync with pyproject.toml.
+pywebview>=4.0,<8
+
 # iOS. iOS 17+ location needs pymobiledevice3 >= 10; majors track Apple protocol
 # rewrites, so 11.x is assumed breaking until proven otherwise.
 pymobiledevice3>=10.1.0,<11

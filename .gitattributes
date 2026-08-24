@@ -1,0 +1,7 @@
+# core.autocrlf=true on a Windows checkout rewrites these on the way in, which
+# breaks them for the Linux CI runner that executes ./gradlew.
+android_companion/gradlew text eol=lf
+
+# Binary release artifacts: never touch line endings, never try to diff them.
+*.apk binary
+*.jar binary

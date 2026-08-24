@@ -86,6 +86,9 @@ function mount(ctx) {
           ${ctx.icon('folder-open', 'btn__icon')}Thư mục dữ liệu</button>
         <button class="btn" type="button" data-open-logs>
           ${ctx.icon('terminal', 'btn__icon')}Thư mục log</button>
+        <button class="btn" type="button" data-debug-bundle
+                title="ZIP đã lọc: doctor, trạng thái transport, log đuôi">
+          ${ctx.icon('download', 'btn__icon')}Xuất gói debug</button>
       </div>
     </section>`);
 
@@ -99,9 +102,29 @@ function mount(ctx) {
           <p class="support-card__text">Bốn bước để chạy chuyến đầu tiên:
             thiết bị, tuyến, mô phỏng, chạy. Mở lại bất cứ lúc nào.</p>
         </div>
-        <button class="btn btn--block" type="button" data-wizard>
-          ${ctx.icon('arrow-right', 'btn__icon')}Mở thiết lập lần đầu</button>
+        <div class="support-btn-grid">
+          <button class="btn btn--primary" type="button" data-wizard>
+            ${ctx.icon('arrow-right', 'btn__icon')}Mở thiết lập</button>
+          <button class="btn" type="button" data-wizard-reset
+                  title="Xoá tiến độ hướng dẫn và mở lại từ đầu">
+            ${ctx.icon('rotate-ccw', 'btn__icon')}Chạy lại hướng dẫn</button>
+        </div>
       </div>
+    </section>`);
+
+  /* 3.5 · Doctor theo nền tảng — check mức THIẾT BỊ mà doctor hệ thống không
+     đụng tới: adb/thiết bị/Companion/mock-location cho Android; pm3/tunnel/
+     trust/WiFi cho iOS. Kết quả về qua sự kiện 'device-diagnostics'. */
+  const devDoctor = ctx.el(`
+    <section class="section">
+      <p class="section-label">Chẩn đoán thiết bị</p>
+      <div class="support-btn-grid">
+        <button class="btn" type="button" data-devdoctor="android">
+          ${ctx.icon('smartphone', 'btn__icon')}Doctor Android</button>
+        <button class="btn" type="button" data-devdoctor="ios">
+          ${ctx.icon('stethoscope', 'btn__icon')}Doctor iOS</button>
+      </div>
+      <div class="stack-list hidden" data-devchecks></div>
     </section>`);
 
   /* 4 · Giới thiệu — version + số liệu từ get_boot_state, hai khối văn bản
@@ -195,7 +218,7 @@ function mount(ctx) {
       </div>
     </div>`);
 
-  ctx.panel.append(diag, data, wizard, about, modal);
+  ctx.panel.append(diag, data, wizard, devDoctor, about, modal);
 
   const q = (sel) => ctx.panel.querySelector(sel);
   els = {
@@ -259,6 +282,40 @@ function mount(ctx) {
 
   q('[data-wizard]').addEventListener('click', () => ctx.go('wizard'));
 
+  // Chạy lại hướng dẫn: xoá tiến độ (cả hai nền tảng) rồi vào thẳng wizard.
+  q('[data-wizard-reset]').addEventListener('click', async () => {
+    try {
+      await ctx.call('reset_wizard');
+      ctx.go('wizard');
+    } catch (err) {
+      ctx.toast(err.message, 'danger');
+    }
+  });
+
+  // Gói debug: worker Python dựng ZIP rồi toast kèm đường dẫn.
+  q('[data-debug-bundle]').addEventListener('click', async () => {
+    try {
+      await ctx.call('export_debug_bundle');
+    } catch (err) {
+      ctx.toast(err.message, 'danger');
+    }
+  });
+
+  // Doctor theo nền tảng: kết quả về qua sự kiện 'device-diagnostics'.
+  for (const btn of [q('[data-devdoctor="android"]'), q('[data-devdoctor="ios"]')]) {
+    btn.addEventListener('click', async () => {
+      try {
+        devDoctorPending = true;
+        renderDevChecks(ctx, null);
+        await ctx.call('run_device_diagnostics',
+                       btn.getAttribute('data-devdoctor'));
+      } catch (err) {
+        devDoctorPending = false;
+        renderDevChecks(ctx, { failed: true, error: err.message });
+      }
+    });
+  }
+
   q('[data-close]').addEventListener('click', closeModal);
   modal.addEventListener('click', (e) => {
     if (e.target === modal) closeModal();       // bấm nền mờ = đóng
@@ -273,9 +330,67 @@ function mount(ctx) {
   /* Kết quả về qua sự kiện — không poll backend (luật R13). Cũng bắt được
      lượt doctor do màn khác kích hoạt (nguồn duy nhất, đính chính §8). */
   ctx.on('diagnostics', (payload) => onDiagnostics(ctx, payload));
+  ctx.on('device-diagnostics', (payload) => {
+    devDoctorPending = false;
+    renderDevChecks(ctx, payload);
+  });
 
   // Quay lại màn: dựng lại kết quả lần chạy trước thay vì bảng trống.
   if (last) renderResult(ctx, last);
+}
+
+/* ── device doctor (Android/iOS) ─────────────────────────────────────────── */
+
+let devDoctorPending = false;
+
+const DEV_BADGE_CLASS = {
+  PASS: 'support-doctor-row__badge--pass',
+  WARN: 'support-doctor-row__badge--warn',
+  FAIL: 'support-doctor-row__badge--fail',
+};
+
+function renderDevChecks(ctx, payload) {
+  if (!els) return;
+  const box = ctx.panel.querySelector('[data-devchecks]');
+  if (!box) return;
+  box.classList.remove('hidden');
+  box.replaceChildren();
+  if (devDoctorPending && !payload) {
+    const row = document.createElement('p');
+    row.className = 'device-caption';
+    row.textContent = 'Đang chạy chẩn đoán thiết bị…';
+    box.append(row);
+    return;
+  }
+  if (!payload || payload.failed) {
+    const p = document.createElement('p');
+    p.className = 'device-caption';
+    p.textContent = payload?.error || 'Chẩn đoán thất bại.';
+    box.append(p);
+    return;
+  }
+  const head = document.createElement('p');
+  head.className = 'device-caption';
+  head.textContent = `${payload.platform === 'android' ? 'Android' : 'iOS'} — `
+    + `${payload.summary || ''}`;
+  box.append(head);
+  for (const c of payload.checks ?? []) {
+    const row = document.createElement('div');
+    row.className = 'check-row';
+    const badge = document.createElement('span');
+    badge.className =
+      `support-doctor-row__badge ${DEV_BADGE_CLASS[c.status] || ''}`;
+    badge.textContent = c.status === 'UNKNOWN' ? '❔' : c.status;
+    const text = document.createElement('span');
+    text.className = 'check-row__text';
+    const title = document.createElement('b');
+    title.textContent = c.name;
+    const detail = document.createElement('span');
+    detail.textContent = c.detail || '';
+    text.append(title, detail);
+    row.append(badge, text);
+    box.append(row);
+  }
 }
 
 /* ── refresh: dữ liệu tĩnh cho panel + aside ─────────────────────────────── */

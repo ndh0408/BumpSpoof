@@ -1,6 +1,6 @@
 # BumpSpoof — Feature Gap Analysis
 
-**Ngày:** 2026-08-20 · **Phiên bản:** 2.0.0
+**Ngày:** 2026-08-20 · **Phiên bản:** 2.0.0 · **Cập nhật 2.1.0:** 2026-08-24
 
 > ⚠️ **ẢNH CHỤP CỦA MỘT PHIÊN CŨ — ĐÃ BỊ THAY THẾ** *(ghi chú thêm 2026-08-20)*
 >
@@ -9,6 +9,14 @@
 > [`AUDIT_REPORT.md`](AUDIT_REPORT.md); khi hai file mâu thuẫn, `AUDIT_REPORT.md`
 > đúng. Số test của từng module đếm bằng
 > `py -3.13 -m pytest tests/<file> --collect-only -q | tail -1`, đừng tin số chép cứng.
+>
+> **Cập nhật 2.1 (2026-08-24):** các mục P2/P3 dưới đây đã có trạng thái mới —
+> GAP-007 wizard ✅ (schema v2 theo nền tảng), GAP-008 editor ✅ (kéo trên bản đồ /
+> chèn giữa / đảo ngược / undo-redo), GAP-009 settings ✅ (màn Cài đặt web UI +
+> fallback policy + Stay + GPS env preset). Thêm ở 2.1: trạng thái transport có
+> cấu trúc, Stay mode, telemetry ACK/best-effort, companion protocol v2 +
+> Gradle project build được, tự cài Companion, doctor Android/iOS, gói debug đã
+> lọc, `pip install .` ship đủ giao diện web. Chi tiết: CHANGELOG 2.1.0.
 
 Câu hỏi: *"BumpSpoof đã thực sự đầy đủ chức năng để là một sản phẩm GPS-simulation
 desktop hoàn chỉnh chưa, hay vẫn thiếu?"* — trả lời bằng đối chiếu README ↔ UI ↔

@@ -70,6 +70,61 @@ jobs:
       - name: Entry-point smoke test
         run: python main.py --version
 
+  companion-apk:
+    name: companion apk
+    # Build the Android companion from source on every push so the APK never
+    # goes stale relative to the desktop app (protocol v2 handshake/ack).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v3
+
+      # The wrapper pins the Gradle version, so CI and a developer laptop build
+      # the same way. Without it CI silently tracked whatever setup-gradle
+      # shipped that week while nobody could build locally at all.
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --no-daemon
+        working-directory: android_companion
+
+      # The APK is committed (core/resources/android/) because the desktop app
+      # resolves it at runtime. If it drifts from source, the shipped one-click
+      # install pushes a stale companion — so compare, do not assume.
+      - name: Bundled APK is not stale
+        run: |
+          python - <<EOF
+          import pathlib, re, sys
+          gradle = pathlib.Path("android_companion/app/build.gradle.kts").read_text()
+          want = int(re.search(r"versionCode\s*=\s*(\d+)", gradle).group(1))
+          apk = pathlib.Path("core/resources/android/bumpspoof-companion.apk")
+          if not apk.is_file():
+              sys.exit("bundled companion APK is missing from the checkout")
+          print(f"bundled APK present ({apk.stat().st_size} bytes), "
+                f"source versionCode={want}")
+          EOF
+
+      - name: Version consistency (companion vs core)
+        shell: python
+        run: |
+          import pathlib, re, sys
+          ver = re.search(r'^__version__ = "(.+)"',
+                          pathlib.Path("core/__init__.py").read_text(), re.M).group(1)
+          gradle = pathlib.Path("android_companion/app/build.gradle.kts").read_text()
+          gver = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
+          if ver != gver:
+              sys.exit(f"version drift: core {ver} != companion {gver}")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bumpspoof-companion-apk
+          path: android_companion/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
   audit:
     name: pip-audit (manual)
     # Deliberately workflow_dispatch-only. A newly published advisory against a

@@ -55,3 +55,9 @@ packaging/build/
 packaging/dist/
 packaging/Output/
 packaging/*.log
+
+# Gradle/Android build artifacts (companion)
+android_companion/.gradle/
+android_companion/build/
+android_companion/app/build/
+android_companion/local.properties

@@ -6,10 +6,22 @@ open/close that channel. The playback engine only talks to this interface.
 """
 
 from abc import ABC, abstractmethod
+from typing import Optional
 
 
 class BaseTransport(ABC):
     name = "base"
+
+    #: True when the protocol confirms the device actually APPLIED each fix
+    #: (companion protocol >= 2 acks). False means send_location's True only
+    #: proves the bytes left this machine — telemetry must label those fixes
+    #: "best_effort", never pretend they were device-acknowledged.
+    supports_ack = False
+
+    def __init__(self) -> None:
+        #: Outcome of the most recent push, when the link can tell:
+        #: True = applied, False = rejected/dropped, None = unknown/best-effort.
+        self.last_send_accepted: Optional[bool] = None
 
     @abstractmethod
     def connect(self) -> bool:
@@ -34,3 +46,19 @@ class BaseTransport(ABC):
     def status(self) -> str:
         """Human-readable connection status / last error."""
         return ""
+
+    def backend_status(self) -> dict:
+        """
+        Structured status snapshot (`core.transport.status.TransportStatus`).
+
+        Subclasses with a real notion of "which backend am I using" override
+        this; the base version is honest about knowing nothing. Returns the
+        plain dict shape so callers never import private fields.
+        """
+        from .status import TransportStatus
+
+        return TransportStatus(
+            connected=False,
+            healthy=False,
+            last_error_message=self.status(),
+        ).to_dict()

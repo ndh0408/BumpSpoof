@@ -33,13 +33,39 @@ from __future__ import annotations
 import json
 import socket
 import subprocess
+import threading
 import time
 from typing import List, Optional
 
 from .base import BaseTransport
+from .status import BackendId, ErrorCode, MockState, TransportStatus
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PROVIDERS = ("gps", "fused", "network")
+
+#: Companion wire protocol this build speaks. v1 was fire-and-forget JSON with
+#: no reply; v2 adds a hello/hello_ack handshake and per-fix ack/error frames.
+#: A v1 companion simply ignores the extra "type"/"fix_id" keys (it reads only
+#: the numeric fields it knows), so one frame shape serves both.
+COMPANION_PROTOCOL = 2
+
+#: Longest inbound line the reader will buffer before dropping the rest. A
+#: wedged peer streaming garbage must cost memory, not the service.
+_COMPANION_MAX_LINE = 64 * 1024
+
+#: How long send_location waits for the companion's ack before labelling the
+#: fix best-effort. Short on purpose: the engine tick is ~0.5 s and an unacked
+#: fix is not a failure — it is exactly what telemetry's ack/best-effort split
+#: exists to show.
+COMPANION_ACK_WAIT_S = 0.25
+
+VALID_FALLBACK_POLICIES = ("auto", "warn", "strict")
+
+
+def _client_version() -> str:
+    """App version for the companion hello frame."""
+    from .. import __version__
+    return __version__
 
 
 def _dedupe_serials(serials: List[str]) -> List[str]:
@@ -76,16 +102,119 @@ class AndroidTransport(BaseTransport):
     name = "android"
     PORT = 12345
 
-    def __init__(self, device_serial: Optional[str] = None):
+    def __init__(self, device_serial: Optional[str] = None,
+                 fallback_policy: str = "warn"):
+        super().__init__()
+        if fallback_policy not in VALID_FALLBACK_POLICIES:
+            raise ValueError(
+                f"fallback_policy phải là một trong {VALID_FALLBACK_POLICIES}")
         self.device_serial = device_serial
+        self.fallback_policy = fallback_policy
         self._sock: Optional[socket.socket] = None
         self._shell: Optional[subprocess.Popen] = None
         self._mode: Optional[str] = None  # companion | emu | cmd
         self._providers: List[str] = []
         self._status = ""
+        # Structured error tracking (see core/transport/status.py).
+        self._last_error_code: Optional[ErrorCode] = None
+        self._last_error_message = ""
+        #: True when connect() had to settle for a more limited backend than
+        #: the preferred one — the UI surfaces this as a visible warning.
+        self.fallback_warning = ""
+        # Companion protocol state.
+        self.companion_protocol = 0          # 0 = unknown / legacy v1
+        self.companion_version = ""
+        self._fix_seq = 0
+        self._ack_lock = threading.Lock()
+        self._acked_ids: set = set()
+        self._ack_errors: dict = {}
+        self._reader: Optional[threading.Thread] = None
 
     def status(self) -> str:
         return self._status
+
+    # ── structured status ──────────────────────────────────────────────────
+
+    def backend_status(self) -> dict:
+        """
+        One honest snapshot of the link, for UI + Doctor + debug bundle.
+
+        Mock states are facts about how Android labels fixes from each path,
+        not claims about fooling any app:
+          companion/cmd -> test-provider fixes (flagged mock by the OS)
+          emu           -> injected at the virtual-GPS layer (not flagged)
+        """
+        mode = self._mode
+        detail: dict = {"fallback_policy": self.fallback_policy}
+        if mode == "companion":
+            mock_state = MockState.TRUE
+            backend = BackendId.COMPANION.value
+            connection_type = "adb-tcp"
+            connected = self._sock is not None
+            supports_ack = self.companion_protocol >= COMPANION_PROTOCOL
+            detail.update({
+                "companion_protocol": self.companion_protocol or None,
+                "companion_version": self.companion_version or None,
+                "expected_protocol": COMPANION_PROTOCOL,
+            })
+            if (self.companion_protocol
+                    and self.companion_protocol < COMPANION_PROTOCOL):
+                detail["protocol_note"] = (
+                    "Companion cũ hơn app — vẫn chạy nhưng không có ACK. "
+                    "Cài lại Companion để biết chắc fix đã áp dụng.")
+        elif mode == "emu":
+            mock_state = MockState.FALSE
+            backend = BackendId.EMULATOR.value
+            connection_type = "adb-console"
+            connected = True
+            supports_ack = False
+        elif mode == "cmd":
+            mock_state = MockState.TRUE
+            backend = BackendId.CMD.value
+            connection_type = "adb-shell"
+            connected = bool(self._providers)
+            supports_ack = False
+            detail["providers"] = list(self._providers)
+        else:
+            mock_state = MockState.UNKNOWN
+            backend = None
+            connection_type = ""
+            connected = False
+            supports_ack = False
+
+        if self.fallback_warning:
+            detail["fallback_warning"] = self.fallback_warning
+
+        device_label = ""
+        if self.device_serial:
+            # Serial is what the device screen already shows in full; it is a
+            # local transport handle, but keep it short all the same. 16 keeps
+            # every `emulator-NNNN` and most hardware serials readable.
+            serial = self.device_serial
+            device_label = (serial if len(serial) <= 16
+                            else f"{serial[:8]}…{serial[-4:]}")
+
+        st = TransportStatus(
+            platform="android",
+            backend_id=backend,
+            connection_type=connection_type,
+            mock_state=mock_state,
+            connected=connected,
+            healthy=connected,
+            supports_ack=supports_ack,
+            requires_mock_location_app=mode in ("companion", "cmd"),
+            device_label=device_label,
+            last_error_code=(self._last_error_code.value
+                             if self._last_error_code else ""),
+            last_error_message=(self._last_error_message
+                                if self._last_error_code else ""),
+            detail=detail,
+        )
+        return st.to_dict()
+
+    def _note_error(self, code: ErrorCode, message: str = "") -> None:
+        self._last_error_code = code
+        self._last_error_message = message
 
     # ── discovery ──────────────────────────────────────────────────────────
 
@@ -151,6 +280,7 @@ class AndroidTransport(BaseTransport):
             return False
 
     def _close_socket(self) -> None:
+        self._stop_reader()
         if self._sock is None:
             return
         try:
@@ -193,28 +323,72 @@ class AndroidTransport(BaseTransport):
 
     def connect(self) -> bool:
         self.disconnect()
+        self._last_error_code = None
+        self._last_error_message = ""
+        self.fallback_warning = ""
+        # Companion chưa có trên máy mà build có sẵn APK đi kèm -> tự cài luôn,
+        # không chỉ khuyến nghị. Thất bại (không APK, cài lỗi) không chặn các
+        # backend sau: đây là nỗ lực tốt nhất, có log.
+        if not self._companion_installed():
+            self._auto_install_companion()
         if self._try_companion():
             self._mode = "companion"
             self._status = "Đã kết nối companion APK."
+            if self.companion_protocol and self.companion_protocol < COMPANION_PROTOCOL:
+                self.fallback_warning = (
+                    f"Companion v{self.companion_version or '?'} dùng giao thức "
+                    f"cũ hơn app (v{COMPANION_PROTOCOL}) — không có ACK xác nhận "
+                    "fix đã áp dụng. Cài lại Companion.")
+                self._note_error(ErrorCode.COMPANION_VERSION_MISMATCH)
             return True
         self._remove_forward()
         if self._try_emu():
             self._mode = "emu"
             self._status = "Đã kết nối giả lập Android qua console (geo fix)."
             return True
+
+        # `cmd location` is the last resort: its fixes go through a test
+        # provider, so Android flags them as mock and some apps refuse them.
+        # Policy decides who is allowed to land there automatically.
+        if self.fallback_policy == "strict":
+            self._mode = None
+            self._status = (
+                "Companion và console giả lập đều không dùng được. Chính sách "
+                "'strict' chặn tự chuyển sang cmd location (vị trí sẽ mang cờ "
+                "mock) — chọn backend khác hoặc đổi chính sách trong Cài đặt.")
+            self._note_error(
+                ErrorCode.FALLBACK_BLOCKED,
+                "strict policy blocked auto-fallback to cmd location")
+            return False
+
         if self._try_cmd():
             self._mode = "cmd"
-            self._status = "Đã kết nối Android qua adb (không cần APK)."
+            self._status = "Đã kết nối Android qua cmd location (không cần APK)."
+            if self.fallback_policy == "warn":
+                if self.auto_install_note:
+                    self.fallback_warning = (
+                        f"Backend hiện tại là cmd location — Android có thể đánh "
+                        f"dấu vị trí là Mock Location. {self.auto_install_note}")
+                else:
+                    self.fallback_warning = (
+                        "Backend hiện tại là cmd location — Android có thể đánh dấu "
+                        "vị trí là Mock Location, một số ứng dụng sẽ từ chối. "
+                        "Cài Companion APK rồi chọn mock location app để đường "
+                        "bơm tốt hơn.")
             return True
         self._status = (
             "Không kết nối được Android. "
             "Cài companion APK rồi chọn mock location app, "
-            "hoặc dùng Android 10+ (giả lập/máy) có USB debugging."
-        )
+            "hoặc dùng Android 10+ (giả lập/máy) có USB debugging.")
         self._mode = None
+        self._note_error(ErrorCode.DEVICE_DISCONNECTED,
+                         "all three android backends failed")
         return False
 
     COMPANION_PKG = "co.bumpspoof.companion"
+
+    #: Kết quả của lần tự cài Companion gần nhất (chuỗi tiếng Việt cho UI/log).
+    auto_install_note: str = ""
 
     def _companion_installed(self) -> bool:
         """
@@ -234,12 +408,81 @@ class AndroidTransport(BaseTransport):
             return False
         return self.COMPANION_PKG in (r.stdout or "")
 
+    def _auto_install_companion(self) -> bool:
+        """
+        Install the bundled Companion APK automatically when it is missing.
+
+        Called from connect() right before the companion attempt, so a fresh
+        device becomes usable without a manual install step. Best-effort by
+        design: no bundled APK in this build, adb refusing, or a failed verify
+        all just log a note (surfaced through `auto_install_note` / status)
+        while connect() carries on to the next backend.
+        """
+        from ..resources import find_companion_apk
+
+        apk = find_companion_apk()
+        if apk is None:
+            self.auto_install_note = (
+                "Build này chưa kèm APK Companion — hãy tải/cài bản mới từ "
+                "trang dự án.")
+            return False
+        try:
+            r = self._run("install", "-r", apk, timeout=120)
+        except Exception as exc:
+            self.auto_install_note = (
+                f"Tự cài Companion thất bại ({type(exc).__name__}).")
+            return False
+        if r.returncode != 0 or not self._companion_installed():
+            tail = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1]
+            self.auto_install_note = (
+                f"Tự cài Companion thất bại: {tail[:160] or 'lỗi adb'}.")
+            return False
+        self.auto_install_note = (
+            "Đã TỰ CÀI Companion APK — giờ hãy vào Developer Options › "
+            "'Select mock location app' và chọn BumpSpoof Companion.")
+        return True
+
+    def read_companion_version(self) -> str:
+        """versionName của Companion đang cài trên máy, '' khi không đọc được."""
+        try:
+            r = self._run("shell", "dumpsys", "package", self.COMPANION_PKG,
+                          timeout=6)
+        except Exception:
+            return ""
+        for line in (r.stdout or "").splitlines():
+            line = line.strip()
+            if line.startswith("versionName="):
+                return line.split("=", 1)[1].strip()
+        return ""
+
+    def open_developer_options(self) -> bool:
+        """
+        Mở màn Developer Options trên máy qua intent chuẩn của Android.
+
+        Đây là cách chính thống (không đụng vào bảo mật hệ thống); một số ROM
+        chặn intent này nên caller phải có hướng dẫn thủ công thay thế.
+        """
+        try:
+            r = self._run(
+                "shell", "am", "start", "-a",
+                "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
+                timeout=6,
+            )
+        except Exception:
+            return False
+        return r.returncode == 0
+
     def _try_companion(self) -> bool:
         if not self._companion_installed():
             return False
         if not self._forward():
+            self._note_error(ErrorCode.ADB_UNAVAILABLE,
+                             "adb forward failed")
             return False
         if not self._open_socket():
+            self._note_error(ErrorCode.COMPANION_DISCONNECTED,
+                             "forward open but socket connect failed "
+                             "(companion service not running?)")
             return False
         # A forwarded socket with nothing behind it reports readable-at-EOF
         # straight away; a live companion just stays quiet (it never replies).
@@ -256,7 +499,167 @@ class AndroidTransport(BaseTransport):
         finally:
             if self._sock is not None:
                 self._sock.settimeout(None)
+        return self._companion_handshake()
+
+    # ── companion protocol v2 ───────────────────────────────────────────────
+
+    def _companion_handshake(self) -> bool:
+        """
+        Say hello and find out who is listening.
+
+        Outcomes, all of which must leave the link usable or honestly closed:
+          * v2+ companion replies `hello_ack` -> reader thread starts, acks flow.
+          * legacy v1 companion says nothing  -> timeout; keep the socket,
+            fire-and-forget exactly like the old build. NOT treated as healthy
+            silence to hide behind: protocol stays 0 so status/Doctor report it.
+          * anything else (garbage, EOF)      -> not a companion we speak for;
+            close and let connect() try the next backend.
+        """
+        hello = json.dumps({
+            "type": "hello",
+            "protocol": COMPANION_PROTOCOL,
+            "client_version": _client_version(),
+        }) + "\n"
+        try:
+            self._sock.sendall(hello.encode())
+            self._sock.settimeout(1.5)
+            buf = b""
+            while b"\n" not in buf and len(buf) < _COMPANION_MAX_LINE:
+                chunk = self._sock.recv(4096)
+                if not chunk:
+                    # Clean EOF right after hello: a live companion never
+                    # closes on us, so this link is not trustworthy either.
+                    self._close_socket()
+                    return False
+                buf += chunk
+        except (socket.timeout, TimeoutError):
+            buf = b""       # silence = a legacy v1 companion doing its thing
+        except Exception:
+            # A v1 companion that died between the silence probe and now, or a
+            # flaky forward — either way this socket is not trustworthy.
+            self._close_socket()
+            return False
+        finally:
+            try:
+                self._sock.settimeout(None)
+            except Exception:
+                pass
+
+        line = buf.split(b"\n", 1)[0].strip()
+        if not line:
+            # Silence after hello = legacy v1 companion. Still usable.
+            self.companion_protocol = 0
+            self.companion_version = ""
+            return True
+
+        try:
+            reply = json.loads(line.decode("utf-8"))
+            if reply.get("type") != "hello_ack":
+                raise ValueError(f"unexpected type {reply.get('type')!r}")
+            protocol = int(reply.get("protocol") or 0)
+            version = str(reply.get("companion_version") or "")
+        except Exception:
+            # Bytes but not our protocol: some other service owns this port.
+            self._close_socket()
+            return False
+        if protocol < 1:
+            self._close_socket()
+            return False
+        self.companion_protocol = min(protocol, COMPANION_PROTOCOL)
+        self.companion_version = version[:32]     # bounded, sanitized
+        if protocol >= COMPANION_PROTOCOL:
+            self.supports_ack = True
+            self._start_reader()
+        else:
+            self.supports_ack = False
         return True
+
+    def _start_reader(self) -> None:
+        self._stop_reader()
+        thread = threading.Thread(target=self._reader_loop,
+                                  name="bumpspoof-companion-reader",
+                                  daemon=True)
+        self._reader = thread
+        thread.start()
+
+    def _stop_reader(self) -> None:
+        self._reader = None
+        # Closing the socket unblocks recv(); no separate signal needed.
+
+    def _reader_loop(self) -> None:
+        """
+        Drain ack/error frames off the companion link until it dies.
+
+        Runs on its own daemon thread; every failure path just ends the loop —
+        a malformed frame from the phone must never take the transport down.
+        """
+        sock = self._sock
+        if sock is None:
+            return
+        try:
+            sock.settimeout(1.0)      # lets the loop notice a closed socket
+        except Exception:
+            return
+        buf = b""
+        try:
+            while self._reader is not None and self._sock is sock:
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    self._handle_frame(line[:_COMPANION_MAX_LINE])
+                if len(buf) > _COMPANION_MAX_LINE:
+                    buf = b""         # oversized junk frame — drop, keep going
+        except Exception:
+            pass                      # reader must never crash the process
+        finally:
+            with self._ack_lock:
+                pass                  # acked state survives reconnects by design
+
+    def _handle_frame(self, raw: bytes) -> None:
+        """One inbound JSON line. Malformed input is counted, never raised."""
+        if not raw.strip():
+            return
+        try:
+            msg = json.loads(raw.decode("utf-8"))
+            kind = msg.get("type")
+            if kind == "ack":
+                fix_id = int(msg.get("fix_id"))
+                with self._ack_lock:
+                    self._acked_ids.add(fix_id)
+            elif kind == "error":
+                fix_id = int(msg.get("fix_id"))
+                code = str(msg.get("code") or "UNKNOWN")[:64]
+                with self._ack_lock:
+                    self._ack_errors[fix_id] = code
+            # Unknown types are ignored: newer companions may speak a superset.
+        except Exception:
+            return
+
+    def _wait_for_ack(self, fix_id: int) -> Optional[bool]:
+        """
+        True/False once the companion confirmed/rejected `fix_id`, None on
+        timeout (the fix is then best-effort, which telemetry states plainly).
+        """
+        deadline = time.monotonic() + COMPANION_ACK_WAIT_S
+        while time.monotonic() < deadline:
+            with self._ack_lock:
+                if fix_id in self._acked_ids:
+                    return True
+                err = self._ack_errors.pop(fix_id, None)
+            if err is not None:
+                self._note_error(ErrorCode.LOCATION_REJECTED,
+                                 f"companion error {err} on fix {fix_id}")
+                return False
+            time.sleep(0.02)
+        return None
 
     def _try_emu(self) -> bool:
         """
@@ -432,13 +835,11 @@ class AndroidTransport(BaseTransport):
 
     def disconnect(self, clear_location: bool = True) -> None:
         del clear_location  # Android teardown has no separate clear operation.
-        if self._sock:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-            self._sock = None
+        self._close_socket()
         self._close_shell()
+        self.companion_protocol = 0
+        self.companion_version = ""
+        self.supports_ack = False
         if self._mode == "cmd":
             for name in list(self._providers):
                 try:
@@ -467,21 +868,35 @@ class AndroidTransport(BaseTransport):
 
     def _send_companion(self, lat, lon, alt, accuracy, bearing, speed) -> bool:
         if not self._sock and not self._open_socket():
+            self._note_error(ErrorCode.COMPANION_DISCONNECTED,
+                             "no socket and reconnect failed")
             return False
+        self._fix_seq += 1
+        fix_id = self._fix_seq
         payload = json.dumps({
+            "type": "set_location",
+            "fix_id": fix_id,
             "lat": lat, "lon": lon, "alt": alt,
             "accuracy": accuracy, "bearing": bearing, "speed": speed,
         }) + "\n"
         try:
             self._sock.sendall(payload.encode())
-            return True
         except Exception:
-            try:
-                self._sock.close()
-            except Exception:
-                pass
-            self._sock = None
+            self._close_socket()
+            self._note_error(ErrorCode.COMPANION_DISCONNECTED,
+                             "send failed; socket closed")
             return False
+        # Bytes on the wire != applied on the phone. When the link speaks v2+
+        # we wait briefly for the ack/error frame; otherwise the fix is
+        # explicitly best-effort and telemetry labels it that way.
+        if self.supports_ack:
+            outcome = self._wait_for_ack(fix_id)
+            self.last_send_accepted = outcome      # True/False/None(timeout)
+            if outcome is False:
+                return False
+        else:
+            self.last_send_accepted = None
+        return True
 
     def _send_emu(self, lat, lon, alt, speed) -> bool:
         # Emulator console convention: longitude first, then latitude.

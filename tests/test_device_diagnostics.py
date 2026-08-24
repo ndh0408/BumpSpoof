@@ -23,6 +23,7 @@ def _isolated_store(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "FAVS_FILE", str(app / "favorites.json"))
     monkeypatch.setattr(storage, "DEVICES_FILE", str(app / "devices.json"))
     monkeypatch.setattr(storage, "RUN_FILE", str(app / "active_run.json"))
+    monkeypatch.setattr(storage, "WIZARD_FILE", str(app / "wizard.json"))
     return app
 
 
@@ -224,3 +225,96 @@ def test_stay_settings_live_apply(tmp_path, monkeypatch):
     # Unlimited preset.
     api.set_settings({"stay_minutes": 0})
     assert eng.stay.duration_seconds is None
+
+
+# ── waypoint editor backend ──────────────────────────────────────────────────
+
+def test_move_waypoint_coord_updates_one_point(tmp_path, monkeypatch):
+    _isolated_store(tmp_path, monkeypatch)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    api.set_waypoints([[10.0, 106.0], [11.0, 107.0], [12.0, 108.0]])
+    res = api.move_waypoint_coord(1, 11.5, 107.5)
+    data = res["data"]
+    assert [tuple(p) for p in data["waypoints"]] == \
+        [(10.0, 106.0), (11.5, 107.5), (12.0, 108.0)]
+    # Geometry invalidated: a moved point must not keep the old snap.
+    assert data["snapped"] is False
+
+
+def test_move_waypoint_coord_rejects_bad_index_and_coord(
+        tmp_path, monkeypatch):
+    _isolated_store(tmp_path, monkeypatch)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    api.set_waypoints([[10.0, 106.0]])
+    assert api.move_waypoint_coord(3, 10.0, 106.0)["ok"] is False
+    # Coordinate validation comes from core.models.Coordinate.
+    assert api.move_waypoint_coord(0, 999.0, 106.0)["ok"] is False
+
+
+# ── wizard state schema v2 ───────────────────────────────────────────────────
+
+def test_wizard_state_defaults_to_incomplete(tmp_path, monkeypatch):
+    _isolated_store(tmp_path, monkeypatch)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    state = api.get_wizard_state()["data"]
+    assert state["schema_version"] == 2
+    assert state["platforms"]["android"]["completed"] is False
+    assert state["platforms"]["ios"]["completed"] is False
+
+
+def test_wizard_legacy_boolean_migrates_forward(tmp_path, monkeypatch):
+    """An old build's global wizard_done=true must not force the takeover
+    screen on an existing user after upgrade."""
+    _isolated_store(tmp_path, monkeypatch)
+    settings = dict(ui_bridge.DEFAULT_SETTINGS)
+    settings["wizard_done"] = True          # legacy flag, no wizard.json
+    ui_bridge._save_settings(settings)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    state = api.get_wizard_state()["data"]
+    assert state["platforms"]["android"]["completed"] is True
+    assert state["platforms"]["ios"]["completed"] is True
+
+
+def test_wizard_completes_per_platform(tmp_path, monkeypatch):
+    _isolated_store(tmp_path, monkeypatch)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    api.complete_wizard("android")
+    state = api.get_wizard_state()["data"]
+    assert state["platforms"]["android"]["completed"] is True
+    assert state["platforms"]["ios"]["completed"] is False
+    # Finishing one platform clears the boot-time takeover flag...
+    assert ui_bridge.load_settings()["wizard_done"] is True
+    # ...and reset brings it back for both.
+    api.reset_wizard()
+    state = api.get_wizard_state()["data"]
+    assert not any(p["completed"] for p in state["platforms"].values())
+    assert ui_bridge.load_settings()["wizard_done"] is False
+
+
+def test_wizard_reset_single_platform_keeps_the_other(tmp_path, monkeypatch):
+    _isolated_store(tmp_path, monkeypatch)
+    api = ui_bridge.Api(ui_bridge.UiBus())
+    api.complete_wizard("android")
+    api.complete_wizard("ios")
+    api.reset_wizard("ios")
+    state = api.get_wizard_state()["data"]
+    assert state["platforms"]["android"]["completed"] is True
+    assert state["platforms"]["ios"]["completed"] is False
+    # One completed platform remains -> no auto-takeover at boot.
+    assert ui_bridge.load_settings()["wizard_done"] is True
+
+
+def test_wizard_corrupt_file_quarantined_not_fatal(tmp_path, monkeypatch):
+    """A hand-corrupted wizard.json must behave like every other store:
+    quarantined aside, defaults used, app still boots."""
+    _isolated_store(tmp_path, monkeypatch)
+    import core.storage as st_mod
+
+    app_dir = tmp_path / ".bumpspoof"
+    app_dir.mkdir(parents=True, exist_ok=True)
+    (app_dir / "wizard.json").write_text("{not json", encoding="utf-8")
+    state = st_mod.load_wizard_state()
+    assert state["schema_version"] == 2
+    assert all(not p["completed"] for p in state["platforms"].values())
+    backups = list(app_dir.glob("wizard.json.corrupt-*"))
+    assert backups, "corrupt file should be preserved beside itself"

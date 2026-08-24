@@ -257,10 +257,12 @@ async function setStep(ctx, n) {
 }
 
 /* Hoàn tất hoặc Bỏ qua: ghi cờ rồi về màn Tuyến. Ghi hỏng thì Ở LẠI —
-   một wizard tự đóng mà không nhớ gì sẽ hiện lại mỗi lần mở app. */
+   một wizard tự đóng mà không nhớ gì sẽ hiện lại mỗi lần mở app.
+   v2: hoàn thành theo NỀN TẢNG vừa thiết lập (wizard.json schema 2), không
+   còn một boolean chung cho cả iOS lẫn Android. */
 async function finish(ctx) {
   try {
-    await ctx.call('set_settings', { wizard_done: true });
+    await ctx.call('complete_wizard', S.platform);
   } catch (err) {
     ctx.toast(err.message, 'danger');
     return;

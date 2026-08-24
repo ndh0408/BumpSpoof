@@ -713,6 +713,27 @@ class Api:
         return ok(_route_payload(pts, None))
 
     @api_method
+    def move_waypoint_coord(self, index: int, lat: float, lon: float) -> dict:
+        """
+        Kéo một điểm trên bản đồ tới toạ độ mới (giữ nguyên số điểm).
+
+        Geometry snap bị vô hiệu ngay tại đây; màn Tuyến tự bám đường lại
+        (debounce theo chữ ký tuyến) sau khi drag kết thúc.
+        """
+        from core.models import Coordinate
+
+        coord = Coordinate(lat, lon).as_tuple()
+        with self._lock:
+            i = int(index)
+            if not 0 <= i < len(self._waypoints):
+                raise BumpSpoofError(
+                    f"index {index} ngoài phạm vi {len(self._waypoints)}",
+                    user_message="Điểm đó không còn trên tuyến.")
+            self._waypoints[i] = coord
+            pts, self._snap = list(self._waypoints), None
+        return ok(_route_payload(pts, None))
+
+    @api_method
     def clear_route(self) -> dict:
         with self._lock:
             self._waypoints = []
@@ -1954,6 +1975,71 @@ class Api:
                 if not self._stopping:
                     return
             time.sleep(0.05)
+
+    # ── wizard state (schema v2: per-platform, migrated from the v1 flag) ───
+
+    @api_method
+    def get_wizard_state(self) -> dict:
+        """
+        Wizard progress. Migrates the legacy boolean on first read: an old
+        build's `wizard_done=true` meant "user finished setup once" without
+        saying which platform — honour it by marking both complete so an
+        upgrade never forces the takeover screen on them again.
+        """
+        from core import storage
+
+        state = storage.load_wizard_state()
+        if self._settings.get("wizard_done") and not any(
+                p["completed"] for p in state["platforms"].values()):
+            for name in state["platforms"]:
+                state["platforms"][name]["completed"] = True
+            storage.save_wizard_state(state)
+        return ok(state)
+
+    @api_method
+    def complete_wizard(self, platform: str = "android") -> dict:
+        """Ghi nhận hoàn thành hướng dẫn cho đúng nền tảng vừa thiết lập."""
+        from core import storage
+
+        try:
+            state = storage.mark_wizard_platform(platform, completed=True)
+        except ValueError as exc:
+            raise BumpSpoofError(str(exc),
+                                 user_message="Nền tảng không hợp lệ.") from exc
+        if not self._settings.get("wizard_done"):
+            with self._lock:
+                self._settings["wizard_done"] = True
+                snapshot = dict(self._settings)
+            _save_settings(snapshot)
+        return ok(state)
+
+    @api_method
+    def reset_wizard(self, platform: Optional[str] = None) -> dict:
+        """
+        Chạy lại hướng dẫn. Không chỉ định nền tảng -> reset cả hai và mở lại
+        màn wizard ở lần boot kế tiếp.
+        """
+        from core import storage
+
+        if platform is None:
+            state = {
+                "schema_version": storage.WIZARD_SCHEMA_VERSION,
+                "platforms": {p: {"completed": False}
+                              for p in storage.WIZARD_PLATFORMS},
+            }
+            storage.save_wizard_state(state)
+        else:
+            try:
+                state = storage.mark_wizard_platform(platform, completed=False)
+            except ValueError as exc:
+                raise BumpSpoofError(
+                    str(exc), user_message="Nền tảng không hợp lệ.") from exc
+        with self._lock:
+            still_done = any(p["completed"] for p in state["platforms"].values())
+            self._settings["wizard_done"] = still_done
+            snapshot = dict(self._settings)
+        _save_settings(snapshot)
+        return ok(state)
 
     # ── diagnostics ──────────────────────────────────────────────────────────
 

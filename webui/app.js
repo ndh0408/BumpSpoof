@@ -345,6 +345,7 @@ async function mountMap(tileUrl) {
     state.map = await createMap(host, {
       tileUrl: tileUrl || undefined,
       onClick: (lat, lon) => onMapClick(lat, lon),
+      onWaypointDragend: (idx, lat, lon) => onWaypointDrag(idx, lat, lon),
       onViewChange: ({ scale }) => {
         // Thước tỉ lệ thật theo zoom — "200 km" của bản vẽ chỉ đúng ở một mức.
         if (!scale) return;
@@ -389,6 +390,28 @@ async function onMapClick(lat, lon) {
       bus.emit('route', route);
     }
   } catch (err) {
+    toast(String(err?.message ?? err), 'danger');
+  }
+}
+
+/**
+ * Kéo một badge waypoint tới chỗ mới. Chỉ chạy SAU dragend — trong lúc kéo
+ * không gọi API nào, nên không có request OSRM theo từng pixel; màn Tuyến
+ * tự bám đường lại sau đó (một request cho cả cú kéo, debounce theo chữ ký).
+ */
+async function onWaypointDrag(idx, lat, lon) {
+  try {
+    const route = await callData('move_waypoint_coord', idx, lat, lon);
+    state.map?.setWaypoints(route.waypoints);
+    state.map?.setRoute(route.draw);
+    bus.emit('route', { ...route, source: 'map-drag' });
+  } catch (err) {
+    // Trả badge về vị trí đã biết chắc bằng cách vẽ lại từ backend.
+    try {
+      const route = await callData('get_route');
+      state.map?.setWaypoints(route.waypoints ?? []);
+      state.map?.setRoute(route.draw ?? []);
+    } catch { /* bỏ qua */ }
     toast(String(err?.message ?? err), 'danger');
   }
 }

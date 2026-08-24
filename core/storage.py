@@ -39,6 +39,58 @@ TOURS_FILE = os.path.join(APP_DIR, "tours.json")
 FAVS_FILE = os.path.join(APP_DIR, "favorites.json")
 DEVICES_FILE = os.path.join(APP_DIR, "devices.json")
 RUN_FILE = os.path.join(APP_DIR, "active_run.json")
+WIZARD_FILE = os.path.join(APP_DIR, "wizard.json")
+
+#: Wizard progress schema.
+#:   v1 (legacy) lived inside settings.json as one global boolean — it could
+#:   not say WHICH platform was set up. v2 is this file: per-platform flags
+#:   so finishing Android does not silently claim iOS was finished too.
+WIZARD_SCHEMA_VERSION = 2
+
+WIZARD_PLATFORMS = ("android", "ios")
+
+
+def load_wizard_state() -> dict:
+    """
+    Read the wizard progress file, normalised to the v2 shape.
+
+    Missing file / junk fields are tolerated: anything unrecognisable becomes
+    an incomplete platform rather than a crash on boot.
+    """
+    data = _load(WIZARD_FILE)
+    if not data or data.get("schema_version") != WIZARD_SCHEMA_VERSION:
+        return {
+            "schema_version": WIZARD_SCHEMA_VERSION,
+            "platforms": {p: {"completed": False} for p in WIZARD_PLATFORMS},
+        }
+    platforms = {}
+    raw = data.get("platforms")
+    for name in WIZARD_PLATFORMS:
+        entry = raw.get(name) if isinstance(raw, dict) else None
+        platforms[name] = {
+            "completed": bool(entry.get("completed")) if isinstance(entry, dict)
+            else False,
+        }
+    return {"schema_version": WIZARD_SCHEMA_VERSION, "platforms": platforms}
+
+
+def save_wizard_state(state: dict) -> None:
+    """Persist wizard progress atomically (same machinery as tours)."""
+    payload = {
+        "schema_version": WIZARD_SCHEMA_VERSION,
+        "platforms": state.get("platforms") or {},
+    }
+    _save(WIZARD_FILE, payload)
+
+
+def mark_wizard_platform(platform: str, completed: bool = True) -> dict:
+    """Set one platform's completion flag and return the new full state."""
+    if platform not in WIZARD_PLATFORMS:
+        raise ValueError(f"nền tảng lạ: {platform!r}")
+    state = load_wizard_state()
+    state["platforms"][platform] = {"completed": bool(completed)}
+    save_wizard_state(state)
+    return state
 
 #: Bumped when the on-disk shape changes. Readers migrate forward.
 #:

@@ -13,6 +13,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 import osmium
+from shapely.geometry import MultiPolygon, Point, Polygon
+from shapely.prepared import prep
 
 
 EXCLUDED_HIGHWAYS = {
@@ -115,6 +117,9 @@ class RoadGraph(osmium.SimpleHandler):
     def __init__(self, rings):
         super().__init__()
         self.rings = rings
+        polygons = [Polygon([(lon, lat) for lat, lon in ring]) for ring in rings]
+        geometry = polygons[0] if len(polygons) == 1 else MultiPolygon(polygons)
+        self.prepared = prep(geometry)
         self.ring_bounds = [
             (min(p[0] for p in ring), min(p[1] for p in ring),
              max(p[0] for p in ring), max(p[1] for p in ring))
@@ -135,11 +140,7 @@ class RoadGraph(osmium.SimpleHandler):
             return False
         value = self.inside.get(ref)
         if value is None:
-            value = any(
-                b[0] <= lat <= b[2] and b[1] <= lon <= b[3]
-                and point_in_ring(lat, lon, ring)
-                for ring, b in zip(self.rings, self.ring_bounds)
-            )
+            value = self.prepared.contains(Point(lon, lat))
             self.inside[ref] = value
         return value
 

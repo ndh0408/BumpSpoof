@@ -338,6 +338,18 @@ def android_diagnostics(serial: Optional[str] = None,
             label = {"companion": "Companion", "emu": "Console giả lập",
                      "cmd": "cmd location"}.get(backend, backend or "?")
             checks.append(_ok("Backend đang chạy", label))
+            covered = (st.get("detail") or {}).get("providers") or []
+            if backend == "companion" and covered:
+                # Naming the providers turns "app X does not see me" from a
+                # mystery into a checkable fact.
+                if "fused" in covered:
+                    checks.append(_ok(
+                        "Phủ provider", " · ".join(covered)))
+                else:
+                    checks.append(Check(
+                        "Phủ provider", WARN,
+                        " · ".join(covered) + " — thiếu 'fused', ứng dụng dùng "
+                        "Google Play Services có thể vẫn giữ vị trí cũ."))
             note = st.get("mock_note") or ""
             if st.get("mock_state") == "true":
                 checks.append(Check(

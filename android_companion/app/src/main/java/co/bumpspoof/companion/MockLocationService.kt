@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -28,8 +29,13 @@ import java.net.SocketException
  * MockLocationService — protocol v2.
  *
  * Foreground service that:
- *  1. Registers GPS_PROVIDER as a test provider (needs "Select mock location
- *     app" pointing here — that is Android's rule, not ours)
+ *  1. Registers gps / network / fused as test providers (needs "Select mock
+ *     location app" pointing here — that is Android's rule, not ours).
+ *     Three providers, not one: apps built on Play Services read the *fused*
+ *     provider, so a gps-only mock leaves them sitting on their last real fix.
+ *     Every provider registered here is an ordinary Android test provider, so
+ *     the OS keeps flagging the fixes as mock — this widens delivery, hides
+ *     nothing.
  *  2. Listens on TCP :12345, LOOPBACK ONLY. adb forward reaches the device's
  *     own loopback; binding all interfaces would let anything on the phone's
  *     network push locations into it.
@@ -53,7 +59,18 @@ class MockLocationService : Service() {
 
     companion object {
         private const val TAG = "BumpSpoofCompanion"
-        private const val PROVIDER = LocationManager.GPS_PROVIDER
+        /**
+         * Providers this service tries to own, in priority order.
+         *
+         * "fused" is a string literal on purpose: LocationManager.FUSED_PROVIDER
+         * only exists from API 31 and this module ships to API 24. Claiming it
+         * is best-effort — older or unusual ROMs throw, and that is tolerated.
+         */
+        private val PROVIDERS = listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            "fused",
+        )
         const val PORT = 12345
         const val PROTOCOL_VERSION = 2
         private const val CHANNEL_ID = "bumpspoof"
@@ -92,39 +109,59 @@ class MockLocationService : Service() {
     // ── mock provider ─────────────────────────────────────────────────────────
 
     private fun setupProvider() {
-        try { locationManager.removeTestProvider(PROVIDER) } catch (_: Exception) {}
-        try {
-            locationManager.addTestProvider(
-                PROVIDER,
-                /* requiresNetwork     */ false,
-                /* requiresSatellite   */ false,
-                /* requiresCell        */ false,
-                /* hasMonetaryCost     */ false,
-                /* supportsAltitude    */ true,
-                /* supportsSpeed       */ true,
-                /* supportsBearing     */ true,
-                /* powerRequirement    */ Criteria.POWER_LOW,
-                /* accuracy            */ Criteria.ACCURACY_FINE
-            )
-            locationManager.setTestProviderEnabled(PROVIDER, true)
-            providerReady = true
-        } catch (e: Exception) {
-            // Chưa được chọn làm "mock location app" (hoặc ROM chặn). KHÔNG để
-            // service chết: TCP server vẫn lên, mỗi fix sẽ trả error frame
-            // PROVIDER_ERROR về desktop — đúng hợp đồng protocol v2.
-            providerReady = false
-            Log.w(TAG, "addTestProvider bị từ chối (mock location app chưa chọn?): "
-                + e.javaClass.simpleName)
+        for (name in PROVIDERS) {
+            try { locationManager.removeTestProvider(name) } catch (_: Exception) {}
+        }
+        val ok = ArrayList<String>(PROVIDERS.size)
+        for (name in PROVIDERS) {
+            try {
+                locationManager.addTestProvider(
+                    name,
+                    /* requiresNetwork     */ false,
+                    /* requiresSatellite   */ false,
+                    /* requiresCell        */ false,
+                    /* hasMonetaryCost     */ false,
+                    /* supportsAltitude    */ true,
+                    /* supportsSpeed       */ true,
+                    /* supportsBearing     */ true,
+                    /* powerRequirement    */ Criteria.POWER_LOW,
+                    /* accuracy            */ Criteria.ACCURACY_FINE
+                )
+                locationManager.setTestProviderEnabled(name, true)
+                ok.add(name)
+            } catch (e: Exception) {
+                // Một provider hỏng không được kéo cả service xuống: "fused"
+                // không tồn tại trên vài ROM cũ, và khi app CHƯA được chọn làm
+                // "mock location app" thì cả ba đều bị từ chối. TCP server vẫn
+                // lên, mỗi fix trả error PROVIDER_ERROR — đúng hợp đồng v2.
+                Log.w(TAG, "addTestProvider(" + name + ") bị từ chối: "
+                    + e.javaClass.simpleName)
+            }
+        }
+        readyProviders = ok      // thay nguyên khối: thread khác đọc luôn an toàn
+        if (ok.isEmpty()) {
+            Log.w(TAG, "Không đăng ký được provider nào (mock location app chưa chọn?)")
         }
     }
 
-    /** True khi addTestProvider đã thành công ít nhất một lần. */
+    /**
+     * Providers registered successfully by the most recent setup.
+     *
+     * Written by replacing the whole list (an immutable snapshot), so a reader
+     * on another thread never observes a half-built set.
+     */
     @Volatile
-    private var providerReady = false
+    private var readyProviders: List<String> = emptyList()
+
+    /** True khi có ít nhất một provider nhận được vị trí giả. */
+    private val providerReady: Boolean
+        get() = readyProviders.isNotEmpty()
 
     private fun removeProvider() {
-        try { locationManager.removeTestProvider(PROVIDER) } catch (_: Exception) {}
-        providerReady = false
+        for (name in PROVIDERS) {
+            try { locationManager.removeTestProvider(name) } catch (_: Exception) {}
+        }
+        readyProviders = emptyList()
     }
 
     /**
@@ -229,6 +266,10 @@ class MockLocationService : Service() {
                     put("type", "hello_ack")
                     put("protocol", PROTOCOL_VERSION)
                     put("companion_version", BuildConfig.VERSION_NAME)
+                    // Which consumers this run can actually reach. Doctor shows
+                    // it: a missing "fused" explains why a Play Services app is
+                    // still sitting on its old fix.
+                    put("providers", JSONArray(readyProviders))
                 })
             }
             "set_location" -> {
@@ -281,8 +322,45 @@ class MockLocationService : Service() {
 
     // ── location injection ────────────────────────────────────────────────────
 
+    /**
+     * Push one fix into every provider this service owns.
+     *
+     * Success means "at least one provider took it", not "all did": `fused` is
+     * absent on some ROMs and `network` can be refused on its own, but an app
+     * reading a survivor is still served. If none take it, one re-registration
+     * is attempted before the caller reports PROVIDER_ERROR to the desktop.
+     */
     private fun injectLocation(json: JSONObject): Boolean {
-        val loc = Location(PROVIDER).apply {
+        if (pushToAll(json) > 0) return true
+        // Provider bị gỡ từ bên ngoài (người dùng vừa chọn lại mock app chẳng
+        // hạn): đăng ký lại đúng một lần rồi thử nốt, trước khi báo hỏng.
+        setupProvider()
+        return pushToAll(json) > 0
+    }
+
+    /** Number of providers that accepted this fix. */
+    private fun pushToAll(json: JSONObject): Int {
+        val targets = readyProviders
+        if (targets.isEmpty()) return 0
+        var accepted = 0
+        for (name in targets) {
+            try {
+                locationManager.setTestProviderLocation(name, buildLocation(name, json))
+                accepted++
+            } catch (_: Exception) {
+                // Provider này rụng — những provider còn lại vẫn được bơm.
+            }
+        }
+        return accepted
+    }
+
+    /**
+     * A fresh Location per provider: setTestProviderLocation rejects a Location
+     * whose own provider name does not match the target, so a single shared
+     * object cannot be reused across all three.
+     */
+    private fun buildLocation(provider: String, json: JSONObject): Location =
+        Location(provider).apply {
             latitude = json.getDouble("lat")
             longitude = json.getDouble("lon")
             altitude = json.optDouble("alt", 10.0)
@@ -298,22 +376,6 @@ class MockLocationService : Service() {
                 verticalAccuracyMeters = 2.0f
             }
         }
-
-        try {
-            locationManager.setTestProviderLocation(PROVIDER, loc)
-            return true
-        } catch (_: Exception) {
-            // provider was removed externally (e.g. mock app re-selected);
-            // re-add and retry once before reporting failure upward.
-            setupProvider()
-            return try {
-                locationManager.setTestProviderLocation(PROVIDER, loc)
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-    }
 
     // ── notification ──────────────────────────────────────────────────────────
 

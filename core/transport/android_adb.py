@@ -105,6 +105,20 @@ def _client_version() -> str:
     return __version__
 
 
+def _clean_model(raw: str) -> str:
+    """
+    Make a device-supplied model string safe to show.
+
+    The value comes off the phone, so it is untrusted input: keep it short,
+    printable and free of the separators the UI builds labels with.
+    """
+    out = []
+    for ch in raw.strip()[:32]:
+        if ch.isalnum() or ch in " _-+.()":
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
 def _dedupe_serials(serials: List[str]) -> List[str]:
     """
     Collapse the same device listed twice.
@@ -164,6 +178,13 @@ class AndroidTransport(BaseTransport):
         # Companion protocol state.
         self.companion_protocol = 0          # 0 = unknown / legacy v1
         self.companion_version = ""
+        #: Location providers the companion reported owning at handshake time.
+        #: Empty for a legacy companion that never says (protocol < 2).
+        self.companion_providers: List[str] = []
+        #: serial -> friendly model, filled by list_devices_detailed(). Cached
+        #: because backend_status() is polled by the UI several times a second
+        #: and must stay free of subprocess calls.
+        self._model_cache: dict = {}
         self._fix_seq = 0
         self._ack_lock = threading.Lock()
         self._acked_ids: set = set()
@@ -197,6 +218,18 @@ class AndroidTransport(BaseTransport):
                 "companion_version": self.companion_version or None,
                 "expected_protocol": COMPANION_PROTOCOL,
             })
+            if self.companion_providers:
+                detail["providers"] = list(self.companion_providers)
+                # Apps built on Play Services read the *fused* provider. A
+                # companion that only owns gps still shows a location in
+                # Settings while those apps sit on their last real fix, so the
+                # gap is worth naming rather than leaving to guesswork.
+                if "fused" not in self.companion_providers:
+                    detail["provider_note"] = (
+                        "Companion không chiếm được provider 'fused' trên máy "
+                        "này — ứng dụng dùng Google Play Services có thể vẫn "
+                        "giữ vị trí cũ. Cài lại Companion mới nhất; nếu vẫn "
+                        "vậy thì ROM chặn.")
             if (self.companion_protocol
                     and self.companion_protocol < COMPANION_PROTOCOL):
                 detail["protocol_note"] = (
@@ -233,12 +266,14 @@ class AndroidTransport(BaseTransport):
 
         device_label = ""
         if self.device_serial:
-            # Serial is what the device screen already shows in full; it is a
-            # local transport handle, but keep it short all the same. 16 keeps
-            # every `emulator-NNNN` and most hardware serials readable.
+            # Prefer the model ("Pixel 8") over the transport handle
+            # ("emulator-5554"): the status block is read by a person deciding
+            # whether the right phone is connected. Falls back to a shortened
+            # serial when the ROM reports no model, or adb is gone.
             serial = self.device_serial
-            device_label = (serial if len(serial) <= 16
-                            else f"{serial[:8]}…{serial[-4:]}")
+            device_label = (self._model_cache.get(serial)
+                            or (serial if len(serial) <= 16
+                                else f"{serial[:8]}…{serial[-4:]}"))
 
         st = TransportStatus(
             platform="android",
@@ -265,18 +300,51 @@ class AndroidTransport(BaseTransport):
     # ── discovery ──────────────────────────────────────────────────────────
 
     def list_devices(self) -> List[str]:
+        return [d["serial"] for d in self.list_devices_detailed()]
+
+    def list_devices_detailed(self) -> List[dict]:
+        """
+        Connected devices as ``{"serial", "model", "label"}``.
+
+        `adb devices -l` already carries `model:` for every device, so the
+        friendly name costs no extra round trip. It matters: a picker showing
+        `emulator-5554` and `127.0.0.1:5556` tells the user nothing about which
+        phone is which, while "Pixel 8" does. `label` is what the UI shows and
+        always falls back to the serial when the ROM reports no model.
+        """
         try:
             r = subprocess.run(
-                ["adb", "devices"], capture_output=True, text=True, timeout=5
+                ["adb", "devices", "-l"], capture_output=True, text=True, timeout=5
             )
-            lines = r.stdout.strip().splitlines()[1:]  # drop header
-            serials = [ln.split("\t")[0] for ln in lines if "\tdevice" in ln]
-            return _dedupe_serials(serials)
         except (subprocess.TimeoutExpired, FileNotFoundError):
             self._status = "Không tìm thấy adb (cài Android Platform Tools)."
             return []
         except Exception:
             return []
+
+        models: dict = {}
+        serials: List[str] = []
+        for ln in (r.stdout or "").strip().splitlines()[1:]:   # drop header
+            if "\tdevice" not in ln and " device " not in f" {ln} ":
+                continue
+            parts = ln.split()
+            if not parts or parts[1:2] != ["device"]:
+                continue
+            serial = parts[0]
+            serials.append(serial)
+            for token in parts[2:]:
+                if token.startswith("model:"):
+                    models[serial] = _clean_model(token.split(":", 1)[1])
+                    break
+
+        out = []
+        for serial in _dedupe_serials(serials):
+            model = models.get(serial, "")
+            if model:
+                self._model_cache[serial] = model
+            out.append({"serial": serial, "model": model,
+                        "label": model or serial})
+        return out
 
     # ── helpers ────────────────────────────────────────────────────────────
 
@@ -369,6 +437,14 @@ class AndroidTransport(BaseTransport):
 
     def connect(self) -> bool:
         self.disconnect()
+        if self.device_serial and self.device_serial not in self._model_cache:
+            # One adb round trip per session so the status block can say
+            # "Pixel 8" instead of "emulator-5554". Best effort: a device that
+            # answers `connect` but not `devices -l` still connects fine.
+            try:
+                self.list_devices_detailed()
+            except Exception:
+                log.debug("không đọc được model thiết bị", exc_info=True)
         self._last_error_code = None
         self._last_error_message = ""
         self.fallback_warning = ""
@@ -517,6 +593,27 @@ class AndroidTransport(BaseTransport):
             if line.startswith("versionName="):
                 return line.split("=", 1)[1].strip()
         return ""
+
+    def open_maps(self, lat: float, lon: float) -> bool:
+        """
+        Open a maps app on the phone at (lat, lon) so the user can eyeball it.
+
+        Uses Android's standard `geo:` VIEW intent — whatever map app the user
+        has answers it. Returns False when no activity handles it (a device
+        with no maps app at all), so the caller can show manual instructions
+        instead of claiming something happened.
+        """
+        try:
+            r = self._run(
+                "shell", "am", "start", "-a", "android.intent.action.VIEW",
+                "-d", f"geo:{lat:.6f},{lon:.6f}?q={lat:.6f},{lon:.6f}",
+                timeout=8,
+            )
+        except Exception:
+            log.debug("open_maps thất bại", exc_info=True)
+            return False
+        blob = ((r.stdout or "") + (r.stderr or "")).lower()
+        return r.returncode == 0 and "no activity found" not in blob
 
     def open_developer_options(self) -> bool:
         """
@@ -684,6 +781,7 @@ class AndroidTransport(BaseTransport):
             # Silence after hello = legacy v1 companion. Still usable.
             self.companion_protocol = 0
             self.companion_version = ""
+            self.companion_providers = []
             return True
 
         try:
@@ -692,6 +790,12 @@ class AndroidTransport(BaseTransport):
                 raise ValueError(f"unexpected type {reply.get('type')!r}")
             protocol = int(reply.get("protocol") or 0)
             version = str(reply.get("companion_version") or "")
+            # Only names we recognise, so a rogue peer cannot push arbitrary
+            # strings into the UI or the debug bundle.
+            raw_providers = reply.get("providers")
+            providers = ([str(x) for x in raw_providers[:8]
+                          if str(x) in _PROVIDERS]
+                         if isinstance(raw_providers, list) else [])
         except Exception:
             # Bytes but not our protocol: some other service owns this port.
             self._close_socket()
@@ -701,6 +805,7 @@ class AndroidTransport(BaseTransport):
             return False
         self.companion_protocol = min(protocol, COMPANION_PROTOCOL)
         self.companion_version = version[:32]     # bounded, sanitized
+        self.companion_providers = providers
         if protocol >= COMPANION_PROTOCOL:
             self.supports_ack = True
             self._start_reader()

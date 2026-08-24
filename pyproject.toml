@@ -64,6 +64,9 @@ webui = [
     "vendor/*",
     "vendor/images/*",
 ]
+# The bundled companion APK rides the core package so a wheel finds it at the
+# same relative path as a checkout (see core/resources.py).
+core = ["resources/android/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "core.__version__" }

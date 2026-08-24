@@ -12,9 +12,10 @@ class MainActivity : Activity() {
 
         val info = TextView(this).apply {
             text = """
-BumpSpoof Companion
+BumpSpoof Companion ${co.bumpspoof.companion.BuildConfig.VERSION_NAME}
 
-Status: Mock GPS active on :12345
+Status: Mock GPS active on :${MockLocationService.PORT} (loopback only)
+Protocol: v${MockLocationService.PROTOCOL_VERSION} — handshake + per-fix ACK
 
 Setup (one-time):
   Developer Options

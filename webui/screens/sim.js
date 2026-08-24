@@ -32,6 +32,15 @@ const PRESETS = [
 ];
 const CUSTOM = 'Tự nhập';
 
+/** Preset "Giữ vị trí lâu": phút -> settings.stay_minutes; 0 = không giới hạn
+ *  (giữ tới khi bấm Dừng). Trùng DEFAULT_SETTINGS của ui_bridge.py. */
+const STAY_PRESETS = [
+  ['3 phút', 3],
+  ['5 phút', 5],
+  ['10 phút', 10],
+  ['Không giới hạn', 0],
+];
+
 /** Trên ngưỡng này iPhone bắt đầu thấy nhảy cóc — nhãn tốc độ chuyển vàng.
  *  Bản vẽ tô cột 300 màu warn còn cột 200 màu thường, nên luật là `> 200`
  *  (không phải `>= 200` như bảng backend của spec ghi). */
@@ -60,6 +69,7 @@ const SIM_DEFAULTS = {
   terrain: true,
   loop: false,
   pingpong: false,
+  stay_minutes: 5,  // preset "Giữ vị trí lâu" — trùng DEFAULT_SETTINGS
 };
 
 /* ── trạng thái module (chỉ sống giữa mount…unmount) ─────────────────────── */
@@ -163,6 +173,30 @@ function mount(ctx) {
       </section>
 
       <section class="section">
+        <p class="section-label">Giữ vị trí lâu (Stay)</p>
+        <div class="segment segment--block" role="radiogroup"
+             aria-label="Thời gian giữ vị trí" data-ref="stay-modes"></div>
+        <button class="btn btn--primary btn--block" type="button"
+                data-act="stay-start">
+          ${ctx.icon('clock', 'btn__icon')}Giữ vị trí tại điểm hiện tại</button>
+        <p class="sim-hint">Đứng yên một chỗ với nhiễu nhẹ, refresh chậm
+          (~1,5 s). Hết giờ chỉ báo thông báo — app vẫn TIẾP TỤC giữ tới khi
+          bấm Dừng. Dùng để thử app cần vị trí nền liên tục.</p>
+        <p class="sim-hint dim">Backend Android dạng cmd/companion có thể bị
+          hệ thống đánh dấu mock — xem cảnh báo ở màn Thiết bị.</p>
+      </section>
+
+      <section class="section">
+        <p class="section-label">Telemetry phiên chạy</p>
+        <div class="device-card" data-ref="telemetry-card">
+          <div class="col" data-ref="tel-rows"></div>
+        </div>
+        <p class="sim-hint dim">Cập nhật theo từng fix từ engine. "best_effort"
+          nghĩa là link không có ACK — đếm được gói đã gửi, chưa đếm được gói
+          điện thoại đã áp.</p>
+      </section>
+
+      <section class="section">
         <p class="section-label">Lặp tuyến</p>
         <label class="switch">
           <input class="switch__input" data-ref="loop" type="checkbox">
@@ -197,13 +231,26 @@ function mount(ctx) {
       terrain: q('[data-ref="terrain"]'),
       loop: q('[data-ref="loop"]'),
       pingpong: q('[data-ref="pingpong"]'),
+      stayModes: q('[data-ref="stay-modes"]'),
+      stayStart: q('[data-act="stay-start"]'),
+      telRows: q('[data-ref="tel-rows"]'),
       chart: q('[data-ref="chart"]'),
     },
   };
 
   buildSegments(ui.refs.modes);
+  buildStaySegments(ui.refs.stayModes);
   wire(ctx);
   ctx.panel.append(root);
+
+  // Telemetry sống theo bus — ctx.on tự nhả khi rời màn (không polling).
+  ctx.on('progress', (p) => paintTelemetry(ctx, p));
+  ctx.on('state', () => {
+    if (ctx.state?.engine === 'idle' || ctx.state?.engine === 'error'
+        || ctx.state?.engine === 'done') {
+      paintTelemetry(ctx, null);
+    }
+  });
 
   // Vẽ ngay từ snapshot boot cho khỏi nháy; refresh() sẽ đọc lại bản mới nhất.
   render(ctx, ctx.settings || {});
@@ -228,6 +275,17 @@ function unmount() {
 function buildSegments(box) {
   for (const [label] of PRESETS) box.append(segmentButton(label));
   box.append(segmentButton(CUSTOM));
+}
+
+function buildStaySegments(box) {
+  for (const [label] of STAY_PRESETS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'segment__option';
+    btn.dataset.stay = label;
+    btn.textContent = label;
+    box.append(btn);
+  }
 }
 
 function segmentButton(label) {
@@ -307,6 +365,21 @@ function wire(ctx) {
   refs.pingpong.addEventListener('change', () => {
     save(ctx, { pingpong: refs.pingpong.checked });
   });
+
+  ui.refs.stayModes.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-stay]');
+    if (!btn) return;
+    const preset = STAY_PRESETS.find(([label]) => label === btn.dataset.stay);
+    if (preset) save(ctx, { stay_minutes: preset[1] });
+  });
+  ui.refs.stayStart.addEventListener('click', async () => {
+    try {
+      await ctx.call('start_stay');
+      // Engine state mới về qua bus; toast do backend gửi.
+    } catch (err) {
+      ctx.toast(err.message, 'danger');
+    }
+  });
 }
 
 /* ── ghi settings ────────────────────────────────────────────────────────── */
@@ -383,7 +456,70 @@ function render(ctx, snapshot) {
   refs.loop.checked = Boolean(s.loop);
   refs.pingpong.checked = Boolean(s.pingpong);
 
+  // Stay preset highlight: stay_minutes là số phút, 0 = không giới hạn.
+  const minutes = Number(s.stay_minutes);
+  for (const btn of ui.refs.stayModes.querySelectorAll('[data-stay]')) {
+    const preset = STAY_PRESETS.find(([label]) => label === btn.dataset.stay);
+    btn.setAttribute('aria-selected',
+      String(preset && preset[1] === (Number.isFinite(minutes) ? minutes : 5)));
+  }
+
   renderChart(refs.chart, speed);
+}
+
+/* ── telemetry phiên chạy ─────────────────────────────────────────────────── */
+
+const TEL_IDLE = '—';
+
+/** Vẽ một hàng "nhãn · giá trị"; dữ liệu backend luôn qua textContent. */
+function telRow(box, key) {
+  let row = box.querySelector(`[data-tel="${key}"]`);
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'device-card__kv';
+    row.dataset.tel = key;
+    const k = document.createElement('span');
+    const v = document.createElement('span');
+    v.className = 'device-card__val';
+    k.textContent = TEL_LABELS[key] || key;
+    row.append(k, v);
+    box.append(row);
+  }
+  return row.querySelector('.device-card__val');
+}
+
+const TEL_LABELS = {
+  state: 'Trạng thái',
+  fixes_ok: 'Fix thành công',
+  fixes_fail: 'Fix thất bại',
+  fixes_streak: 'Fix liên tục',
+  last_fix_age: 'Fix gần nhất',
+  counting: 'Cách đếm',
+  stay: 'Đã giữ vị trí',
+  reconnect: 'Kết nối lại',
+};
+
+function paintTelemetry(ctx, p) {
+  if (!ui) return;
+  const box = ui.refs.telRows;
+  if (!p) {
+    box.replaceChildren();
+    return;
+  }
+  const fmt = ctx.fmt;
+  const set = (key, value) => { telRow(box, key).textContent = value; };
+  set('state', p.state || '');
+  set('fixes_ok', `${fmt.count(p.successful_fix_total ?? 0, 'fix')}`
+    + (p.unconfirmed_fix_total
+      ? ` (+${fmt.count(p.unconfirmed_fix_total, 'chưa xác nhận')})` : ''));
+  set('fixes_fail', fmt.count(p.failed_fix_total ?? 0, 'fix'));
+  set('fixes_streak', String(p.consecutive_successful ?? 0));
+  set('counting', p.fix_counting === 'ack'
+    ? 'ACK từ thiết bị' : 'best_effort (đếm gói đã gửi)');
+  set('stay', p.stay_enabled ? fmt.duration(p.stay_elapsed_s ?? 0) : 'tắt');
+  set('reconnect', p.reconnecting
+    ? `lần thử ${p.reconnect_attempts ?? '?'}`
+    : 'ổn định');
 }
 
 /** Tô phần đã kéo của slider — cùng cơ chế --fill mà app.css khai báo. */

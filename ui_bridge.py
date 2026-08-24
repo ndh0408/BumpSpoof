@@ -452,6 +452,19 @@ class Api:
                 engine.loop = bool(patch["loop"])
             if "pingpong" in patch:
                 engine.pingpong = bool(patch["pingpong"])
+            if ("stay_minutes" in patch or "stay_tick_s" in patch
+                    or "stay_enabled" in patch):
+                _apply_stay_profile(engine, self._settings)
+        # Android fallback policy applies to the live link too.
+        transport = None
+        with self._lock:
+            transport = self._transport
+        if (transport is not None and "android_fallback_policy" in patch
+                and hasattr(transport, "fallback_policy")):
+            try:
+                transport.fallback_policy = str(patch["android_fallback_policy"])
+            except Exception:
+                pass
         return ok(snapshot)
 
     @api_method
@@ -1120,7 +1133,144 @@ class Api:
         modes.append({"id": "cmd", "name": "cmd location (Android 10+)",
                       "available": True,
                       "note": "Chạy được trên máy thật; vị trí mang cờ mock"})
-        return ok({"modes": modes, "serial": serial})
+        return ok({"modes": modes, "serial": serial,
+                   "fallback_policy": self._settings.get(
+                       "android_fallback_policy", "warn")})
+
+    # ── structured transport status + stay telemetry ────────────────────────
+
+    @api_method
+    def transport_status(self) -> dict:
+        """
+        One honest snapshot for the device screen and the HUD.
+
+        Merges engine telemetry (hold timer, fix counters, reconnect state)
+        with the active link's structured backend status, so UI, Doctor and
+        logs all read the same shape instead of private fields or parsing
+        status strings.
+        """
+        with self._lock:
+            engine = self._engine
+            transport = self._transport
+        backend = None
+        if transport is not None and hasattr(transport, "backend_status"):
+            try:
+                backend = transport.backend_status()
+            except Exception:
+                log.debug("backend_status lỗi", exc_info=True)
+        if engine is not None:
+            try:
+                tel = engine.telemetry()
+            except Exception:
+                tel = {}
+        else:
+            tel = {"state": "idle"}
+        return ok({"backend": backend, "telemetry": tel})
+
+    # ── companion install flow ──────────────────────────────────────────────
+
+    @api_method
+    def companion_install(self) -> dict:
+        """Cài/cài lại Companion APK đi kèm trên máy Android đang chọn."""
+        with self._lock:
+            device = self._settings.get("device") or {}
+        if device.get("platform") != "android":
+            raise BumpSpoofError(
+                "thiết bị không phải Android",
+                user_message="Chọn máy Android trước khi cài Companion.")
+        transport = self._android_transport()
+        transport.device_serial = device.get("id") or None
+        installed = bool(transport._auto_install_companion())   # noqa: SLF001
+        version = transport.read_companion_version()
+        note = transport.auto_install_note
+        self.bus.toast(note, "live" if installed else "danger")
+        return ok({"installed": installed, "version": version, "note": note})
+
+    @api_method
+    def companion_check(self) -> dict:
+        """Companion đã cài chưa, phiên bản nào, kỳ vọng giao thức nào."""
+        from core.transport.android_adb import (
+            AndroidTransport,
+            COMPANION_PROTOCOL,
+        )
+
+        with self._lock:
+            device = self._settings.get("device") or {}
+        transport = self._android_transport()
+        transport.device_serial = (
+            device.get("id") if device.get("platform") == "android" else None)
+        installed = transport._companion_installed()
+        version = transport.read_companion_version() if installed else ""
+        detail = {
+            "installed": bool(installed),
+            "version": version,
+            "expected_protocol": COMPANION_PROTOCOL,
+            "pkg": AndroidTransport.COMPANION_PKG,
+        }
+        if not installed:
+            detail["note"] = "Chưa cài Companion — bấm 'Cài Companion' để tự cài."
+        elif not version:
+            detail["note"] = "Đã cài nhưng không đọc được phiên bản."
+        else:
+            detail["note"] = f"Đã cài Companion {version}."
+        return ok(detail)
+
+    @api_method
+    def open_developer_options(self) -> dict:
+        """Mở Developer Options trên máy Android qua intent chuẩn."""
+        with self._lock:
+            device = self._settings.get("device") or {}
+        if device.get("platform") != "android":
+            raise BumpSpoofError(
+                "thiết bị không phải Android",
+                user_message="Chọn máy Android trước.")
+        transport = self._android_transport()
+        transport.device_serial = device.get("id") or None
+        opened = bool(transport.open_developer_options())
+        if not opened:
+            self.bus.toast("ROM không mở được Developer Options tự động — "
+                           "mở tay: Cài đặt › Giới thiệu điện thoại › "
+                           "bấm 7 lần vào Số bản dựng.", "warn")
+        return ok({"opened": opened})
+
+    # ── per-device doctor ───────────────────────────────────────────────────
+
+    @api_method
+    def run_device_diagnostics(self, platform: str = "android") -> dict:
+        """Doctor chuyên sâu cho một nền tảng; kết quả về qua sự kiện."""
+        if platform not in ("android", "ios"):
+            raise BumpSpoofError(f"nền tảng lạ {platform!r}",
+                                 user_message="Chỉ có Android hoặc iOS.")
+        threading.Thread(target=self._device_diagnostics_worker,
+                         args=(platform,),
+                         name=f"bumpspoof-doctor-{platform}",
+                         daemon=True).start()
+        return ok({"started": True})
+
+    def _device_diagnostics_worker(self, platform: str) -> None:
+        from core import diagnostics
+
+        try:
+            if platform == "android":
+                serial = (self._settings.get("device") or {}).get("id")
+                checks = diagnostics.android_diagnostics(serial=serial)
+            else:
+                checks = diagnostics.ios_diagnostics()
+        except Exception as exc:
+            log.exception("Device doctor lỗi")
+            self.bus.emit("device-diagnostics",
+                          {"platform": platform, "failed": True,
+                           "error": user_message_for(exc)})
+            return
+        rows = [{"name": c.name, "status": c.status, "detail": c.detail}
+                for c in checks]
+        tally = {s: sum(1 for c in checks if c.status == s)
+                 for s in (diagnostics.PASS, diagnostics.WARN,
+                           diagnostics.UNKNOWN, diagnostics.FAIL)}
+        self.bus.emit("device-diagnostics", {
+            "platform": platform, "checks": rows, "tally": tally,
+            "summary": diagnostics.device_summary(checks),
+        })
 
     # ── engine ───────────────────────────────────────────────────────────────
 
@@ -1158,6 +1308,7 @@ class Api:
                 raise BumpSpoofError("đang chạy rồi",
                                      user_message="Chuyến đi đang chạy.")
             settings = dict(self._settings)
+            settings["stay_enabled"] = False      # plain free hold: no timer
             fallback = self._waypoints[-1] if self._waypoints else VN_CENTER
         target = (Coordinate(lat, lon).as_tuple()
                   if lat is not None and lon is not None else tuple(fallback))
@@ -1166,6 +1317,39 @@ class Api:
         self._launch_start("free", [target], None, settings, None, False,
                            "bumpspoof-start")
         return ok({"started": True, "mode": "free"})
+
+    @api_method
+    def start_stay(self, lat: Optional[float] = None,
+                   lon: Optional[float] = None) -> dict:
+        """
+        "Giữ vị trí lâu": STATIC + StayProfile, không phải chế độ engine thứ hai.
+
+        Giữ nguyên toạ độ với nhiễu nhẹ và nhịp refresh chậm; hết giờ preset
+        chỉ báo toast rồi TIẾP TỤC giữ tới khi bấm Dừng.
+        """
+        from core import storage
+        from core.models import Coordinate
+        from core.places import VN_CENTER
+
+        with self._lock:
+            starting = self._start_thread is not None and self._start_thread.is_alive()
+            if starting or (self._engine is not None and self._engine.running):
+                raise BumpSpoofError("đang chạy rồi",
+                                     user_message="Chuyến đi đang chạy.")
+            settings = dict(self._settings)
+            settings["stay_enabled"] = True
+            fallback = self._waypoints[-1] if self._waypoints else VN_CENTER
+        target = (Coordinate(lat, lon).as_tuple()
+                  if lat is not None and lon is not None else tuple(fallback))
+        storage.clear_run_checkpoint()
+        self._seed_checkpoint("stay", [target], settings, False)
+        self._launch_start("stay", [target], None, settings, None, False,
+                           "bumpspoof-stay")
+        minutes = float(settings.get("stay_minutes") or 0)
+        duration_txt = "không giới hạn" if minutes <= 0 else f"{minutes:g} phút"
+        self.bus.toast(f"Bắt đầu giữ vị trí ({duration_txt}).", "info")
+        return ok({"started": True, "mode": "stay",
+                   "duration_min": minutes})
 
     @api_method
     def start_auto_journey(self, lat: Optional[float] = None,
@@ -1326,6 +1510,10 @@ class Api:
 
             self.bus.state("starting", "Đang kết nối thiết bị…")
             transport = self._build_transport(settings)
+            # Chính sách fallback Android đi theo settings, áp cho cả link mới.
+            if hasattr(transport, "fallback_policy"):
+                transport.fallback_policy = str(
+                    settings.get("android_fallback_policy", "warn"))
             if not self._connect_transport(transport, settings):
                 raise BumpSpoofError(
                     transport.status() or "connect() trả False",
@@ -1347,6 +1535,8 @@ class Api:
                 None if settings.get("reconnect_forever", True) or reconnect_min <= 0
                 else reconnect_min * 60.0
             )
+            if not route_mode:
+                _apply_stay_profile(engine, settings)
 
             if route_mode:
                 geometry = snap.points if snap is not None else pts
@@ -1580,6 +1770,16 @@ class Api:
             "rest_reason": meta.get("rest_reason", ""),
             "rest_left_s": meta.get("rest_left_s", 0.0),
             "state": meta.get("state", ""),
+            # Stay + fix telemetry (engine._meta).
+            "successful_fix_total": meta.get("successful_fix_total", 0),
+            "failed_fix_total": meta.get("failed_fix_total", 0),
+            "unconfirmed_fix_total": meta.get("unconfirmed_fix_total", 0),
+            "consecutive_successful": meta.get("consecutive_successful", 0),
+            "fix_counting": meta.get("fix_counting", "best_effort"),
+            "stay_enabled": meta.get("stay_enabled", False),
+            "stay_elapsed_s": meta.get("stay_elapsed_s", 0.0),
+            "reconnecting": meta.get("reconnecting", False),
+            "reconnect_attempts": meta.get("reconnect_attempts", 0),
         })
         self._save_checkpoint(meta=meta)
 
@@ -1817,6 +2017,25 @@ class Api:
 
 # ── settings persistence ─────────────────────────────────────────────────────
 
+
+def _apply_stay_profile(engine, settings: dict) -> None:
+    """
+    Push the stay settings onto an engine's StayProfile (live or at start).
+
+    "stay_minutes" <= 0 means hold without a timer; tick stays within sane
+    bounds so a typo'd setting cannot hammer the device link.
+    """
+    minutes = float(settings.get("stay_minutes") or 0)
+    enabled = bool(settings.get("stay_enabled", minutes > 0))
+    engine.stay.enabled = enabled
+    engine.stay.duration_seconds = (minutes * 60.0) if minutes > 0 else None
+    try:
+        tick = float(settings.get("stay_tick_s", 1.5))
+    except (TypeError, ValueError):
+        tick = 1.5
+    engine.stay.tick_seconds = max(0.5, min(10.0, tick))
+
+
 #: The full set of settings, with the defaults the design draws. Anything not
 #: listed here is rejected by `set_settings`, so this doubles as the schema.
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -1845,6 +2064,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "prefer_wifi": True,
     "deep_scan": True,
     "remember_device": True,
+    # Android: who may fall back to the limited cmd-location backend.
+    # auto = silently pick the best available; warn = same but say it loudly;
+    # strict = never auto-land on cmd location (user chooses another way).
+    "android_fallback_policy": "warn",
+    # Stay ("Giữ vị trí lâu"): minutes to hold the spot, 0 = no limit;
+    # refresh cadence in seconds while holding; enabled is set by start_stay
+    # and kept so a resumed session restores its hold.
+    "stay_minutes": 5,
+    "stay_tick_s": 1.5,
+    "stay_enabled": False,
     # automatic country-journey rhythm
     "journey_break_every_min": 120,
     "journey_break_min": 15,

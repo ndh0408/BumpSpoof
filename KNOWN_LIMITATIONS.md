@@ -92,21 +92,39 @@ allow` là chưa đủ; phải vào Tuỳ chọn nhà phát triển → "Chọn 
 giả". App phát hiện được tình huống này (probe qua `dumpsys location`) và báo
 rõ thay vì chạy mà không đặt được gì.
 
-### Companion APK: project build được nhưng chưa có APK nhị phân trong repo
+### Companion APK là nhị phân được commit vào repo
 
-`android_companion/` từ 2.1.0 là **Gradle project đầy đủ**
-(`gradle assembleDebug`) với protocol v2 (handshake + ACK). CI build APK ở mỗi
-push và tải artifact lên. Nhưng **repo chưa commit file
-`bumpspoof-companion.apk`** vào `core/resources/android/` — cho tới khi bạn copy
-artifact đó vào đây, nút "Tự cài Companion" sẽ báo "Build này chưa kèm APK".
-Xem `core/resources/android/README.md`.
+`android_companion/` là **Gradle project đầy đủ** có wrapper
+(`./gradlew assembleDebug`, chỉ cần JDK 17) với protocol v2 (handshake + ACK).
 
-### Vị trí companion vẫn mang cờ mock
+APK đã build **được commit** vào `core/resources/android/bumpspoof-companion.apk`
+vì `core/resources.py` phải tìm thấy nó lúc chạy — bản checkout không có file
+này thì nút "Cài Companion" chết. Hệ quả phải chấp nhận: mỗi lần sửa companion
+là phải build lại và commit lại nhị phân, nếu không APK trong repo sẽ lệch với
+mã nguồn. `.gitignore` có dòng phủ định riêng cho đúng đường dẫn này (`*.apk`
+vẫn chặn mọi APK khác) — **đừng dọn dòng đó đi**: trước 2.1.0 nó chính là thứ
+đã âm thầm nuốt file, khiến commit "bundle companion apk" thực ra không hề kèm
+APK nào.
+
+### Vị trí companion vẫn mang cờ mock — và một số app từ chối vì thế
 
 Companion dùng đúng API test provider của Android (`addTestProvider`
-+ `setTestProviderLocation`), nên hệ thống đánh dấu vị trí là mock như thiết kế.
-App **báo trung thực** trạng thái này ở màn Thiết bị/Mô phỏng và **không** tìm
-cách che nó.
++ `setTestProviderLocation`) cho `gps`, `network` và `fused`, nên hệ thống đánh
+dấu vị trí là mock như thiết kế. App **báo trung thực** trạng thái này ở màn
+Thiết bị/Mô phỏng và **không** tìm cách che nó.
+
+Đo thật ngày 2026-08-25 trên Android 14: **Bump** (`co.amo.android.location`)
+đọc vị trí nhưng không dời theo vị trí mô phỏng — nó lọc ở phía nó. Muốn qua
+được thì phải che cờ mock ở tầng hệ thống (root/Xposed hoặc ROM sửa), tức là
+đúng những kỹ thuật dự án này **cố ý không làm**. Ghi ở đây để không ai mất
+thời gian tìm "lỗi" trong BumpSpoof: về phía BumpSpoof, vị trí đã tới nơi.
+
+### Provider `fused` có thể không chiếm được trên vài ROM
+
+`addTestProvider("fused")` chỉ chắc chắn có từ API 31. ROM cũ hoặc ROM tuỳ biến
+có thể từ chối riêng provider này; companion vẫn chạy với `gps`/`network`. Khi
+đó Doctor báo **Phủ provider** ở mức WARN, vì ứng dụng dùng Google Play Services
+sẽ không thấy vị trí mô phỏng.
 
 ---
 

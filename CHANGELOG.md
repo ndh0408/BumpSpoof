@@ -9,8 +9,33 @@ Version chỉ định nghĩa ở một chỗ: `core/__init__.py`.
 
 ## [2.1.0] — Production hardening
 
+### Sửa lỗi quan trọng
+
+- **Companion chỉ bơm vào provider `gps`.** Ứng dụng đọc vị trí qua Google Play
+  Services dùng provider `fused`, nên chúng không hề thấy vị trí mô phỏng: app
+  báo "đã kết nối", `dumpsys location` cho thấy `fused` và `network` là `null`.
+  Nghịch lý là backend dự phòng `cmd location` (kém hơn) lại phủ đủ cả ba.
+  Companion nay chiếm `gps` + `network` + `fused`, bơm vào từng provider một và
+  chỉ coi là hỏng khi **không** provider nào nhận. Đo trên Android 14: cả bốn
+  provider (kể cả `passive`) đổi theo.
+- **APK companion chưa từng được commit.** `.gitignore` có `*.apk` nên
+  `git add` bỏ qua im lặng — commit "bundle companion apk" thực tế chỉ sửa
+  `build.gradle.kts`. Bản checkout vì thế có nút "Cài Companion" chết. Nay có
+  dòng phủ định cho đúng đường dẫn đó và APK đã nằm trong repo; có test canh.
+- **Danh sách thiết bị Android chỉ hiện serial.** `emulator-5554` không cho
+  biết đó là máy nào; nay đọc `model:` từ `adb devices -l` và hiện tên máy
+  (giá trị lấy từ thiết bị nên được lọc + giới hạn độ dài).
+
 ### Thêm
 
+- **Phủ provider trong chẩn đoán**: companion báo về danh sách provider nó
+  chiếm được trong `hello_ack`; Doctor có dòng **Phủ provider**, cảnh báo khi
+  thiếu `fused` thay vì để người dùng tự đoán vì sao app khác không thấy.
+- **Mở Maps kiểm tra**: nút trên thanh hành động gửi intent `geo:` sang máy
+  Android để mắt thường xác nhận; iPhone không có đường tương đương nên hiện
+  hướng dẫn kèm toạ độ thay vì giả vờ đã mở.
+- **Gradle wrapper cho companion** (`android_companion/gradlew`, ghim Gradle
+  8.14): build lại được bằng đúng một lệnh, không cần cài Gradle sẵn.
 - **Trạng thái transport có cấu trúc** (`core/transport/status.py`): BackendId,
   MockState, ErrorCode + câu tiếng Việt cho người dùng. UI/Doctor/log cùng đọc
   một hình dạng thay vì `_mode` private hay parse chuỗi.

@@ -78,8 +78,18 @@ Máy tính cần `adb` trong PATH. Bật **USB debugging**. App thử lần lư�
    bắt tay `hello/hello_ack` và **ACK từng fix**, nên HUD biết fix nào đã được
    điện thoại áp dụng thật sự (phân biệt với gói chỉ mới gửi đi).
 
-   > Companion là một Gradle project đầy đủ tại [`android_companion/`](android_companion/)
-   > (`gradle assembleDebug`). CI build APK ở mỗi push và tải artifact lên.
+   Companion chiếm **ba provider**: `gps`, `network` và `fused`. Đây là điểm
+   quyết định: gần như mọi ứng dụng hiện đại đọc vị trí qua Google Play
+   Services, tức provider `fused` — bản chỉ chiếm `gps` vẫn hiện đúng vị trí
+   trong Cài đặt nhưng để các app đó ngồi im ở toạ độ thật cũ. Provider nào
+   chiếm được sẽ báo về trong `hello_ack` và hiện ở Doctor (dòng
+   **Phủ provider**); thiếu `fused` là cảnh báo, không phải im lặng.
+
+   > Companion là một Gradle project đầy đủ tại [`android_companion/`](android_companion/).
+   > Build: `cd android_companion && ./gradlew assembleDebug` (wrapper ghim
+   > Gradle 8.14, chỉ cần JDK 17). CI build lại ở mỗi push. APK đã build sẵn
+   > nằm trong repo tại `core/resources/android/bumpspoof-companion.apk` để nút
+   > "Cài Companion" chạy được ngay trên bản checkout.
    > Vị trí do test provider cung cấp **mang cờ mock của Android** — xem mục
    > "Tương thích ứng dụng bên thứ ba" dưới đây.
 
@@ -114,6 +124,21 @@ chế kiểm tra đó:
 Trạng thái mock của từng backend hiển thị trung thực ngay trong app (màn Thiết
 bị và màn Mô phỏng).
 
+**Đã đo thật (2026-08-25, Android 14 / SDK 34, backend companion v2.1.0):**
+vị trí mô phỏng vào được cả bốn provider hệ thống (`gps`, `network`, `fused`,
+`passive`) và Android gắn cờ `mock` cho tất cả, đúng như thiết kế. Ứng dụng
+**Bump** (`co.amo.android.location` 2.107.1) vẫn **không** dời theo: nó có đọc
+vị trí (appops ghi nhận `FINE_LOCATION` và `MONITOR_HIGH_POWER_LOCATION` đang
+chạy) nhưng giữ nguyên vị trí cũ, và log của nó cho thấy một mô hình toàn vẹn
+thiết bị riêng (`is_emulator`, `is_rooted`). Nói cách khác Bump lọc vị trí mang
+cờ mock ở phía nó.
+
+Đây là kết quả **quan sát tham khảo**, không phải tiêu chí phát hành, và
+BumpSpoof **sẽ không** thêm cách vượt qua nó: che cờ mock, giả mạo
+`Location.isMock()`, vượt Play Integrity hay móc vào app bên thứ ba đều nằm
+ngoài phạm vi dự án. Nếu ứng dụng bạn cần dùng cũng lọc mock thì BumpSpoof
+không phải công cụ phù hợp cho ứng dụng đó.
+
 Giả lập không chạy được companion thì không sao — chọn **Android**, bấm
 **↻ Làm mới thiết bị**, thấy serial rồi **▶ Chạy**.
 
@@ -123,8 +148,11 @@ ba provider `gps` / `network` / `fused` đều đổi, Google Maps hiện đúng
 
 > **Số đo đó thu được trên nhánh `cmd location`.** Code hiện tại (từ commit
 > `8aaa9c8`) định tuyến LDPlayer/MuMu sang nhánh `emu geo fix` trước, nên
-> **nhánh đang chạy thật chưa được đo lại**. Xem
+> **nhánh đó chưa được đo lại**. Xem
 > [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md) §3.
+>
+> Nhánh **companion** thì đã đo lại (2026-08-25): 198/198 fix được ACK liên tục
+> trong 5 phút, cả bốn provider đổi theo. Xem §3 của cùng tài liệu.
 
 > App bắt buộc phải thấy gói `co.bumpspoof.companion` mới chọn đường companion.
 > Lý do: `adb forward` mở cổng ở máy tính **bất kể** phía điện thoại có ai nghe

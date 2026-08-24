@@ -31,6 +31,7 @@ Device setup:
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -60,6 +61,39 @@ _COMPANION_MAX_LINE = 64 * 1024
 COMPANION_ACK_WAIT_S = 0.25
 
 VALID_FALLBACK_POLICIES = ("auto", "warn", "strict")
+
+
+def _console_token() -> str:
+    """Emulator console auth token (~/.emulator_console_auth_token), '' nếu không có."""
+    try:
+        with open(os.path.join(os.path.expanduser("~"),
+                               ".emulator_console_auth_token"),
+                  "r", encoding="utf-8") as fh:
+            return fh.readline().strip()
+    except OSError:
+        return ""
+
+
+def _console_port_for(serial: Optional[str]) -> Optional[int]:
+    """
+    Console port của giả lập suy từ serial adb.
+
+    `emulator-5554` → console 5554 (adb là 5555). Dạng `127.0.0.1:5555`
+    (LDPlayer đăng ký kép) → console 5554. Serial khác → None.
+    """
+    if not serial:
+        return None
+    if serial.startswith("emulator-"):
+        try:
+            return int(serial.split("-", 1)[1])
+        except ValueError:
+            return None
+    if serial.startswith("127.0.0.1:"):
+        try:
+            return int(serial.split(":", 1)[1]) - 1
+        except ValueError:
+            return None
+    return None
 
 
 def _client_version() -> str:
@@ -184,6 +218,10 @@ class AndroidTransport(BaseTransport):
 
         if self.fallback_warning:
             detail["fallback_warning"] = self.fallback_warning
+        if self.auto_install_note:
+            # Chỉ hiển thị ở khối trạng thái (không toast khi connect) — người
+            # dùng bấm 'Cài Companion' mới nhận toast kết quả.
+            detail["auto_install_note"] = self.auto_install_note
 
         device_label = ""
         if self.device_serial:
@@ -365,16 +403,10 @@ class AndroidTransport(BaseTransport):
             self._mode = "cmd"
             self._status = "Đã kết nối Android qua cmd location (không cần APK)."
             if self.fallback_policy == "warn":
-                if self.auto_install_note:
-                    self.fallback_warning = (
-                        f"Backend hiện tại là cmd location — Android có thể đánh "
-                        f"dấu vị trí là Mock Location. {self.auto_install_note}")
-                else:
-                    self.fallback_warning = (
-                        "Backend hiện tại là cmd location — Android có thể đánh dấu "
-                        "vị trí là Mock Location, một số ứng dụng sẽ từ chối. "
-                        "Cài Companion APK rồi chọn mock location app để đường "
-                        "bơm tốt hơn.")
+                self.fallback_warning = (
+                    "Backend hiện tại là cmd location — Android có thể đánh dấu "
+                    "vị trí là Mock Location, một số ứng dụng sẽ từ chối. "
+                    "Bấm 'Cài Companion' bên trên để chuyển sang đường bơm tốt hơn.")
             return True
         self._status = (
             "Không kết nối được Android. "
@@ -677,27 +709,53 @@ class AndroidTransport(BaseTransport):
 
         Detection strategy:
           1. Ask emu help — AOSP AVD lists "geo" in the output.
-          2. LDPlayer supports geo fix but omits it from emu help output.
+          2. Newer AVDs gate the console behind an auth token, so `adb emu`
+             answers "Authentication required" and step 1 proves nothing. When
+             we see that, talk to the console port DIRECTLY (127.0.0.1:NNNN),
+             send `auth <token>` from ~/.emulator_console_auth_token, and ask
+             help there. Same channel the adb shortcut wraps, one layer down.
+          3. LDPlayer supports geo fix but omits it from emu help output.
              Fall through to a direct probe: send a recognisable fix and
              confirm it lands in dumpsys location. Only claim emu mode when
              the fix actually reaches the location service.
         """
         # Step 1: standard help advertisement (AOSP AVD)
-        geo_advertised = False
+        blob = ""
         try:
             r = subprocess.run(
                 self._adb("emu", "help"),
                 capture_output=True, timeout=3, text=True,
             )
             blob = (r.stdout or "") + (r.stderr or "")
-            geo_advertised = r.returncode == 0 and "geo" in blob.lower()
+            if r.returncode == 0 and "geo" in blob.lower():
+                return True
         except Exception:
             pass
 
-        if geo_advertised:
-            return True
+        # Step 2: auth-gated console (new AVDs). `adb emu` cannot authenticate
+        # by itself; the console protocol wants `auth <token>` first. Only
+        # entered when adb explicitly said so, so an unrelated listener on the
+        # console port can never flip this transport into emu mode.
+        if "authentic" in blob.lower():
+            port = _console_port_for(self.device_serial)
+            if port is not None:
+                try:
+                    help_out = self._console_request(port, ["help"])
+                    if "geo" in help_out.lower():
+                        return True
+                    # Console reachable but geo hidden (LDPlayer-style behind
+                    # auth): run the same distinctive probe through it.
+                    probe_out = self._console_request(
+                        port, ["geo fix 102.345678 8.654321 10.0"])
+                    if "OK" in probe_out:
+                        time.sleep(0.5)
+                        out = self._run("shell", "dumpsys", "location",
+                                        timeout=6).stdout or ""
+                        return "8.654321" in out
+                except Exception:
+                    pass          # no token / refused → try the adb probe next
 
-        # Step 2: LDPlayer / MuMu probe — geo fix works but isn't advertised.
+        # Step 3: LDPlayer / MuMu probe — geo fix works but isn't advertised.
         # Use a coordinate in the Gulf of Thailand (same area as _oneshot_delivers)
         # so it won't collide with a previous Vietnam-area spoof still in dumpsys.
         # 8.654321, 102.345678 → dumpsys shows "8.654321" — distinctive enough.
@@ -718,6 +776,62 @@ class AndroidTransport(BaseTransport):
         except Exception:
             return False   # can't confirm — don't claim emu mode
         return "8.654321" in out
+
+    @staticmethod
+    def _read_console_block(reader) -> List[str]:
+        """Read one console response block, up to its terminating OK/KO line."""
+        lines: List[str] = []
+        for _ in range(64):
+            line = reader.readline()
+            if not line:
+                break
+            text = line.strip()
+            if text:
+                lines.append(text)
+            if text == "OK" or text.startswith("KO:") or text.startswith("OK:"):
+                break
+        return lines
+
+    def _console_request(self, port: int, commands: List[str],
+                         timeout: float = 2.5) -> str:
+        """
+        Speak the emulator console protocol directly over 127.0.0.1:port.
+
+        `adb emu` is just a thin passthrough to this socket, but it cannot
+        authenticate — newer emulators require `auth <token>` as the first
+        command, using the token from ~/.emulator_console_auth_token. Loopback
+        only, short timeout, argv-free: nothing here touches a shell.
+        """
+        token = _console_token()
+        chunks: List[str] = []
+        sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        try:
+            sock.settimeout(timeout)
+            reader = sock.makefile("r", encoding="utf-8", errors="replace")
+            writer = sock.makefile("w", encoding="utf-8", errors="replace")
+            banner = self._read_console_block(reader)
+            chunks.extend(banner)
+            if any("authentication required" in ln.lower() for ln in banner):
+                if not token:
+                    raise PermissionError(
+                        "console yêu cầu auth token nhưng không thấy "
+                        "~/.emulator_console_auth_token")
+                writer.write(f"auth {token}\n")
+                writer.flush()
+                reply = self._read_console_block(reader)
+                chunks.extend(reply)
+                if not any(ln == "OK" for ln in reply):
+                    raise PermissionError("auth token bị console từ chối")
+            for cmd in commands:
+                writer.write(cmd + "\n")
+                writer.flush()
+                chunks.extend(self._read_console_block(reader))
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        return "\n".join(chunks)
 
     def _try_cmd(self) -> bool:
         try:
@@ -910,7 +1024,20 @@ class AndroidTransport(BaseTransport):
             r = subprocess.run(
                 self._adb(*args), capture_output=True, timeout=3, text=True,
             )
-            return r.returncode == 0
+            blob = (r.stdout or "") + (r.stderr or "")
+            if r.returncode == 0 and "authentic" not in blob.lower():
+                return True
+        except Exception:
+            pass
+        # Auth-gated console: `adb emu` cannot authenticate, so send the fix
+        # through the console port directly (same protocol, one layer down).
+        port = _console_port_for(self.device_serial)
+        if port is None:
+            return False
+        try:
+            cmd = f"geo fix {float(lon):.7f} {float(lat):.7f} {float(alt):.1f}"
+            reply = self._console_request(port, [cmd])
+            return "OK" in reply and "KO:" not in reply
         except Exception:
             return False
 

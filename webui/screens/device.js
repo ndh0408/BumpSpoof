@@ -977,14 +977,16 @@ function paintAndroidStatus(backend, telemetry) {
   }
 
   // Cảnh báo nổi bật khi backend giới hạn (cmd/companion) hoặc policy warn.
+  // Note auto-install (nếu có) đi kèm ở đây — KHÔNG toast khi connect.
   const warn = backend?.detail?.fallback_warning
     || (backend?.mock_state === 'true'
       ? `Backend hiện tại là ${BACKEND_LABEL[backend.backend_id] || backend.backend_id} `
         + '— Android có thể đánh dấu vị trí là Mock Location; một số ứng dụng '
         + '(ví dụ app chia sẻ vị trí) có thể từ chối.'
       : '');
-  S.el.androidWarnText.textContent = warn || '';
-  S.el.androidWarn.classList.toggle('hidden', !warn);
+  const autoNote = backend?.detail?.auto_install_note || '';
+  S.el.androidWarnText.textContent = [warn, autoNote].filter(Boolean).join(' ');
+  S.el.androidWarn.classList.toggle('hidden', !(warn || autoNote));
 }
 
 /**

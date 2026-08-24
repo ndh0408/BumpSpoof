@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Android 14+ đòi runtime location permission cho FGS type "location":
+         FOREGROUND_SERVICE_LOCATION (manifest) + một trong hai quyền dưới đây
+         phải được CẤP RUNTIME trước khi startForeground(). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Android 13+ asks at runtime for the notification that goes with the
          foreground service; without it startForeground() silently loses the
          notif on 13+ (the service still runs). -->

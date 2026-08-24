@@ -93,23 +93,48 @@ class MockLocationService : Service() {
 
     private fun setupProvider() {
         try { locationManager.removeTestProvider(PROVIDER) } catch (_: Exception) {}
-        locationManager.addTestProvider(
-            PROVIDER,
-            /* requiresNetwork     */ false,
-            /* requiresSatellite   */ false,
-            /* requiresCell        */ false,
-            /* hasMonetaryCost     */ false,
-            /* supportsAltitude    */ true,
-            /* supportsSpeed       */ true,
-            /* supportsBearing     */ true,
-            /* powerRequirement    */ Criteria.POWER_LOW,
-            /* accuracy            */ Criteria.ACCURACY_FINE
-        )
-        locationManager.setTestProviderEnabled(PROVIDER, true)
+        try {
+            locationManager.addTestProvider(
+                PROVIDER,
+                /* requiresNetwork     */ false,
+                /* requiresSatellite   */ false,
+                /* requiresCell        */ false,
+                /* hasMonetaryCost     */ false,
+                /* supportsAltitude    */ true,
+                /* supportsSpeed       */ true,
+                /* supportsBearing     */ true,
+                /* powerRequirement    */ Criteria.POWER_LOW,
+                /* accuracy            */ Criteria.ACCURACY_FINE
+            )
+            locationManager.setTestProviderEnabled(PROVIDER, true)
+            providerReady = true
+        } catch (e: Exception) {
+            // Chưa được chọn làm "mock location app" (hoặc ROM chặn). KHÔNG để
+            // service chết: TCP server vẫn lên, mỗi fix sẽ trả error frame
+            // PROVIDER_ERROR về desktop — đúng hợp đồng protocol v2.
+            providerReady = false
+            Log.w(TAG, "addTestProvider bị từ chối (mock location app chưa chọn?): "
+                + e.javaClass.simpleName)
+        }
     }
+
+    /** True khi addTestProvider đã thành công ít nhất một lần. */
+    @Volatile
+    private var providerReady = false
 
     private fun removeProvider() {
         try { locationManager.removeTestProvider(PROVIDER) } catch (_: Exception) {}
+        providerReady = false
+    }
+
+    /**
+     * Thử đăng ký lại provider khi chưa sẵn sàng (người dùng vừa chọn app này
+     * làm mock location). Trả true nếu lần thử này thành công.
+     */
+    private fun retrySetup(): Boolean {
+        if (providerReady) return true
+        setupProvider()
+        return providerReady
     }
 
     // ── TCP server ────────────────────────────────────────────────────────────
@@ -208,7 +233,7 @@ class MockLocationService : Service() {
             }
             "set_location" -> {
                 val fixId = if (json.has("fix_id")) json.optInt("fix_id") else -1
-                val ok = injectLocation(json)
+                val ok = if (providerReady || retrySetup()) injectLocation(json) else false
                 if (ok && fixId >= 0) {
                     writeFrame(writer, JSONObject().apply {
                         put("type", "ack"); put("fix_id", fixId)

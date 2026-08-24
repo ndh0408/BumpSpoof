@@ -89,7 +89,7 @@ function rememberDevice(ctx, dev) {
 function subtitleFor(ctx) {
   const dev = ctx?.settings?.device;
   return dev && dev.platform === 'android'
-    ? 'Android · ADB — không cần root, không cần APK'
+    ? 'Android · ADB — tự cài Companion, tự cấp quyền'
     : 'iOS · USB hoặc WiFi trên mạng LAN';
 }
 
@@ -194,6 +194,14 @@ function mount(ctx) {
 
       <!-- ── cụm Android (spec 07) ── -->
       <div class="device-root hidden" data-ref="android">
+        <div class="col">
+          <button class="btn btn--primary btn--block" type="button" data-act="test-connection">
+            ${ctx.icon('radio', 'btn__icon')}Kết nối thiết bị (tự thiết lập)</button>
+          <p class="device-caption">Một nút là xong: app tự cài Companion, tự cấp
+            quyền vị trí + mock qua adb, tự mở app trên máy. Chỉ khi ROM chặn
+            quyền mock app mới hỏi bạn làm tay.</p>
+        </div>
+
         <div class="section">
           <p class="section-label">Máy đang nối
             <span class="section-label__action" data-ref="android-count">—</span></p>
@@ -208,9 +216,7 @@ function mount(ctx) {
 
         <div class="section">
           <p class="section-label">Cách gửi vị trí
-            <button class="section-label__action" type="button" disabled
-                    title="Lõi tự dò theo thứ tự companion → emu → cmd; chưa có API ép tay">
-              tự chọn</button></p>
+            <span class="section-label__action">tự động</span></p>
           <div class="stack-list" data-ref="modes"></div>
         </div>
 
@@ -245,9 +251,9 @@ function mount(ctx) {
             ${ctx.icon('shield-check', 'btn__icon')}Kiểm tra Companion</button>
           <button class="btn btn--block" type="button" data-act="dev-options">
             ${ctx.icon('settings-2', 'btn__icon')}Mở Developer Options trên máy</button>
-          <p class="device-caption">Sau khi cài, vào Developer Options ›
-            “Select mock location app” rồi chọn BumpSpoof Companion — bước này
-            Android bắt làm thủ công, app không tự bật được.</p>
+          <p class="device-caption">Thường không cần làm gì thêm — nút “Kết nối
+            thiết bị” tự cấp quyền qua adb. Ba nút dưới chỉ để cài lại, kiểm
+            tra, hoặc mở Developer Options khi ROM chặn quyền mock.</p>
         </div>
 
         <div class="note note--warn">
@@ -985,8 +991,11 @@ function paintAndroidStatus(backend, telemetry) {
         + '(ví dụ app chia sẻ vị trí) có thể từ chối.'
       : '');
   const autoNote = backend?.detail?.auto_install_note || '';
-  S.el.androidWarnText.textContent = [warn, autoNote].filter(Boolean).join(' ');
-  S.el.androidWarn.classList.toggle('hidden', !(warn || autoNote));
+  const setupNotes = (backend?.detail?.setup_notes || []).join(' ');
+  S.el.androidWarnText.textContent =
+    [warn, autoNote, setupNotes].filter(Boolean).join(' ');
+  S.el.androidWarn.classList.toggle('hidden',
+    !(warn || autoNote || setupNotes));
 }
 
 /**
@@ -1014,6 +1023,10 @@ function applyBusy() {
   for (const act of ['refresh', 'ios-refresh', 'android-refresh']) {
     const btn = S.el.root.querySelector(`[data-act="${act}"]`);
     if (btn) btn.disabled = busy;
+  }
+  // Nút Kết nối (cả cụm iOS lẫn Android) khoá khi bận/đang thử nối.
+  for (const btn of S.el.root.querySelectorAll('[data-act="test-connection"]')) {
+    btn.disabled = busy;
   }
   S.el.deepBtn.disabled = busy;
   S.el.wifiBtn.disabled = busy || S.pairing;

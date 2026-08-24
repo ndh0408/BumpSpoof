@@ -1100,6 +1100,18 @@ class Api:
         device = settings.get("device") or {}
         attempts = 3 if device.get("link") == "wifi" else 1
         error = ""
+        # Android: tự thiết lập TRƯỚC khi thử nối — cài Companion, cấp quyền
+        # vị trí + mock qua adb, mở app. Người dùng chỉ bấm một nút.
+        if device.get("platform") == "android":
+            self.bus.toast("Đang tự thiết lập máy Android (Companion + quyền)…",
+                           "info")
+            try:
+                ready = transport.ensure_ready()
+            except Exception:
+                log.exception("ensure_ready lỗi")
+                ready = {"ok": False, "notes": []}
+            for note in ready.get("notes") or []:
+                self.bus.toast(note, "warn")
         for attempt in range(1, attempts + 1):
             try:
                 if transport.connect():
@@ -1612,7 +1624,8 @@ class Api:
 
     def _connect_transport(self, transport, settings: dict) -> bool:
         device = settings.get("device") or {}
-        wifi = device.get("platform", "ios") == "ios" and device.get("link") == "wifi"
+        platform = device.get("platform", "ios")
+        wifi = platform == "ios" and device.get("link") == "wifi"
         attempts = 3 if wifi else 1
         for attempt in range(1, attempts + 1):
             if self._start_cancel.is_set() or self._closing:
@@ -1634,6 +1647,25 @@ class Api:
             self._close_transport(transport, False)
             if self._start_cancel.wait(2.0 * attempt):
                 return False
+        # Android: một lượt TỰ THIẾT LẬP (cài Companion, cấp quyền vị trí +
+        # mock qua adb, mở app) rồi thử nối lại — người dùng không phải làm gì.
+        if platform == "android" and not self._closing \
+                and not self._start_cancel.is_set():
+            self.bus.state("starting",
+                           "Đang tự thiết lập máy Android (Companion + quyền)…")
+            try:
+                ready = transport.ensure_ready()
+            except Exception:
+                log.exception("ensure_ready lỗi khi bắt đầu chuyến")
+                ready = {"ok": False, "notes": []}
+            for note in ready.get("notes") or []:
+                self.bus.toast(note, "warn")
+            try:
+                connected = bool(transport.connect())
+            except Exception:
+                connected = False
+            if connected:
+                return True
         return False
 
     def _snap_for_start(self, pts: List[Coord], settings: dict):

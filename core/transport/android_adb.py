@@ -40,6 +40,9 @@ from typing import List, Optional
 
 from .base import BaseTransport
 from .status import BackendId, ErrorCode, MockState, TransportStatus
+from ..logging_setup import get_logger
+
+log = get_logger("android")
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PROVIDERS = ("gps", "fused", "network")
@@ -153,8 +156,11 @@ class AndroidTransport(BaseTransport):
         self._last_error_code: Optional[ErrorCode] = None
         self._last_error_message = ""
         #: True when connect() had to settle for a more limited backend than
-        #: the preferred one — the UI surfaces this as a visible warning.
+        #: the preferred one - the UI surfaces this as a visible warning.
         self.fallback_warning = ""
+        #: Ghi chú từ lượt tự thiết lập gần nhất (ROM chặn appops…). Được gán
+        #: mới trong connect(), không append vào list class-level.
+        self.setup_notes: List[str] = []
         # Companion protocol state.
         self.companion_protocol = 0          # 0 = unknown / legacy v1
         self.companion_version = ""
@@ -222,6 +228,8 @@ class AndroidTransport(BaseTransport):
             # Chỉ hiển thị ở khối trạng thái (không toast khi connect) — người
             # dùng bấm 'Cài Companion' mới nhận toast kết quả.
             detail["auto_install_note"] = self.auto_install_note
+        if self.setup_notes:
+            detail["setup_notes"] = list(self.setup_notes)
 
         device_label = ""
         if self.device_serial:
@@ -379,6 +387,27 @@ class AndroidTransport(BaseTransport):
                     "fix đã áp dụng. Cài lại Companion.")
                 self._note_error(ErrorCode.COMPANION_VERSION_MISMATCH)
             return True
+        # Companion CÓ trên máy nhưng chưa nghe được cổng — tự thiết lập
+        # (grant quyền + appops mock + am start) rồi thử đúng một lượt nữa
+        # trước khi hạ xuống backend hạn chế hơn. Đây là phần làm cho
+        # "một nút là xong" thành thật, kể cả khi máy vừa cài lại app.
+        if self._companion_installed():
+            try:
+                ready = self.ensure_ready()
+            except Exception:
+                log.debug("ensure_ready trong connect lỗi", exc_info=True)
+                ready = {"ok": False, "notes": []}
+            self.setup_notes = list(ready.get("notes") or [])
+            if self._try_companion():
+                self._mode = "companion"
+                self._status = "Đã kết nối companion APK (tự thiết lập)."
+                if self.companion_protocol and \
+                        self.companion_protocol < COMPANION_PROTOCOL:
+                    self.fallback_warning = (
+                        f"Companion v{self.companion_version or '?'} dùng giao "
+                        "thức cũ hơn app — không có ACK. Cài lại Companion.")
+                    self._note_error(ErrorCode.COMPANION_VERSION_MISMATCH)
+                return True
         self._remove_forward()
         if self._try_emu():
             self._mode = "emu"
@@ -421,6 +450,8 @@ class AndroidTransport(BaseTransport):
 
     #: Kết quả của lần tự cài Companion gần nhất (chuỗi tiếng Việt cho UI/log).
     auto_install_note: str = ""
+    #: Ghi chú từ lượt tự thiết lập gần nhất trong connect() (ROM chặn appops…).
+    setup_notes: List[str] = []
 
     def _companion_installed(self) -> bool:
         """
@@ -504,6 +535,64 @@ class AndroidTransport(BaseTransport):
             return False
         return r.returncode == 0
 
+    # ── one-click setup ─────────────────────────────────────────────────────
+
+    def ensure_ready(self, timeout_s: float = 8.0) -> dict:
+        """
+        Chuẩn bị thiết bị Android SẴN SÀNG để bơm vị trí — không cần người
+        dùng làm gì tay. Trình tự (mọi lệnh đều argv, có timeout):
+
+          1. Chưa có Companion  -> tự cài APK đi kèm (`adb install -r`).
+          2. `pm grant` quyền vị trí runtime (Android 14+ đòi cho FGS location).
+          3. `appops set ... mock_location allow` — thay bước "Select mock
+             location app" trên phần lớn ROM (không phải tất cả; thất bại thì
+             ghi note hướng dẫn thay vì im lặng).
+          4. `am start` mở Companion -> service foreground tự chạy.
+          5. Poll `adb forward` + socket tới khi Companion nghe được cổng.
+
+        Trả {ok, notes} — `ok` nghĩa là cổng companion đã nghe được; `notes`
+        là các câu tiếng Việt cho UI khi có bước nào phải làm tay.
+        """
+        notes: List[str] = []
+        if not self._companion_installed() and not self._auto_install_companion():
+            notes.append(self.auto_install_note)
+
+        for perm in ("android.permission.ACCESS_FINE_LOCATION",
+                     "android.permission.ACCESS_COARSE_LOCATION"):
+            try:
+                self._run("shell", "pm", "grant", self.COMPANION_PKG, perm,
+                          timeout=5)
+            except Exception:
+                pass
+        try:
+            r = self._run("shell", "appops", "set", self.COMPANION_PKG,
+                          "android:mock_location", "allow", timeout=5)
+            if r.returncode != 0:
+                notes.append(
+                    "ROM không cho cấp quyền mock qua adb — vào Developer "
+                    "Options › 'Select mock location app' rồi chọn "
+                    "BumpSpoof Companion.")
+        except Exception:
+            notes.append(
+                "ROM không cho cấp quyền mock qua adb — vào Developer Options "
+                "› 'Select mock location app' rồi chọn BumpSpoof Companion.")
+        try:
+            self._run("shell", "am", "start", "-n",
+                      f"{self.COMPANION_PKG}/.MainActivity", timeout=6)
+        except Exception:
+            notes.append("Không mở được app Companion qua adb — mở tay trên máy.")
+
+        deadline = time.monotonic() + max(1.0, timeout_s)
+        while time.monotonic() < deadline:
+            if self._forward() and self._open_socket():
+                self._close_socket()   # connect() sẽ tự mở lại sau handshake
+                return {"ok": True, "notes": notes}
+            time.sleep(0.5)
+        notes.append(
+            "Companion chưa nghe được cổng 12345 — nhìn màn hình máy xem có "
+            "hộp thoại quyền nào đang chờ bấm Allow không.")
+        return {"ok": False, "notes": notes}
+
     def _try_companion(self) -> bool:
         if not self._companion_installed():
             return False
@@ -511,27 +600,40 @@ class AndroidTransport(BaseTransport):
             self._note_error(ErrorCode.ADB_UNAVAILABLE,
                              "adb forward failed")
             return False
-        if not self._open_socket():
-            self._note_error(ErrorCode.COMPANION_DISCONNECTED,
-                             "forward open but socket connect failed "
-                             "(companion service not running?)")
-            return False
-        # A forwarded socket with nothing behind it reports readable-at-EOF
-        # straight away; a live companion just stays quiet (it never replies).
-        try:
-            self._sock.settimeout(0.4)
-            if self._sock.recv(1) == b"":
+        for attempt in (1, 2):
+            if not self._open_socket():
+                self._note_error(ErrorCode.COMPANION_DISCONNECTED,
+                                 "forward open but socket connect failed "
+                                 "(companion service not running?)")
+                return False
+            # A forwarded socket with nothing behind it reports readable-at-EOF
+            # straight away; a live companion just stays quiet (it never
+            # replies). EOF ngay lần ĐẦU cũng là dấu hiệu service vừa start
+            # chưa kịp accept — thử đúng một nhịp nữa trước khi kết luận.
+            quiet = False
+            try:
+                self._sock.settimeout(0.4)
+                quiet = self._sock.recv(1) == b""
+            except socket.timeout:
+                quiet = False           # im lặng = companion sống
+            except Exception:
                 self._close_socket()
                 return False
-        except socket.timeout:
-            pass                      # silence is what a healthy companion does
-        except Exception:
+            finally:
+                if self._sock is not None:
+                    try:
+                        self._sock.settimeout(None)
+                    except Exception:
+                        pass
+            if not quiet:
+                return self._companion_handshake()
             self._close_socket()
-            return False
-        finally:
-            if self._sock is not None:
-                self._sock.settimeout(None)
-        return self._companion_handshake()
+            if attempt == 1:
+                time.sleep(0.6)
+        self._note_error(ErrorCode.COMPANION_DISCONNECTED,
+                         "EOF ngay khi nối — forward mở nhưng không ai nghe "
+                         "ở cổng 12345 trên máy")
+        return False
 
     # ── companion protocol v2 ───────────────────────────────────────────────
 

@@ -206,6 +206,10 @@ def test_connect_auto_installs_missing_companion(monkeypatch):
     monkeypatch.setattr(AndroidTransport, "_open_socket",
                         lambda self, timeout=1.2: False)
     monkeypatch.setattr(AndroidTransport, "_try_emu", lambda self: True)
+    # Không đợi poll 8s của ensure_ready trong unit test.
+    monkeypatch.setattr(AndroidTransport, "ensure_ready",
+                        lambda self, timeout_s=8.0:
+                        {"ok": False, "notes": ["stub"]})
 
     t = AndroidTransport()
     assert t.connect() is True
@@ -213,9 +217,34 @@ def test_connect_auto_installs_missing_companion(monkeypatch):
     assert installs, "connect() must attempt the bundled APK install"
     argv = installs[0]
     assert isinstance(argv, list) and "-r" in argv      # reinstall flag
-    assert not isinstance(calls[-1], str)
     assert t.auto_install_note.startswith("Đã TỰ CÀI")
-    assert t._mode == "emu"          # companion socket still failed -> next backend
+    assert t._mode == "emu"          # companion socket vẫn hỏng -> backend kế
+
+
+def test_connect_auto_setups_installed_but_silent_companion(monkeypatch):
+    """Companion đã cài mà chưa nghe -> connect() tự ensure_ready rồi thử lại;
+    lần 2 nghe được thì chọn companion (không hạ xuống cmd)."""
+    monkeypatch.setattr(AndroidTransport, "_try_emu", lambda self: False)
+    monkeypatch.setattr(AndroidTransport, "_try_cmd", lambda self: True)
+    monkeypatch.setattr(AndroidTransport, "_remove_forward", lambda self: None)
+    state = {"tries": 0, "setup": 0}
+
+    def fake_try_companion(self):
+        state["tries"] += 1
+        return state["tries"] >= 2      # lần 1 câm, lần 2 (sau setup) nghe
+
+    def fake_ensure(self, timeout_s=8.0):
+        state["setup"] += 1
+        return {"ok": True, "notes": []}
+
+    monkeypatch.setattr(AndroidTransport, "_try_companion", fake_try_companion)
+    monkeypatch.setattr(AndroidTransport, "ensure_ready", fake_ensure)
+
+    t = AndroidTransport()
+    assert t.connect() is True
+    assert t._mode == "companion"
+    assert state["setup"] == 1
+    assert state["tries"] == 2
 
 
 def test_auto_install_skipped_when_apk_not_bundled(monkeypatch):

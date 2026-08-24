@@ -210,3 +210,38 @@ Log kèm theo: ~/.bumpspoof/logs/bumpspoof.log
 
 Có FAIL thì mở issue kèm log (log đã tự che UDID/PSK — xem
 `core/logging_setup.py`).
+
+
+---
+
+## 9. Bổ sung v2.1 — ma trận cần đo (mặc định: NOT VERIFIED)
+
+Các mục mới của 2.1 **chưa được đo trên phần cứng thật**. Đánh dấu VERIFIED kèm ngày + thiết bị khi chạy xong.
+
+### Android máy thật
+- [ ] ADB nhận máy, tự cài Companion APK (cần đặt umpspoof-companion.apk vào core/resources/android/ trước)
+- [ ] Companion v2 handshake — HUD hiện ACK, telemetry đếm fix đã áp
+- [ ] Companion cũ v1 (nếu còn) — status báo COMPANION_VERSION_MISMATCH, vẫn chạy best_effort
+- [ ] Stay 3 phút trên companion: toast hết giờ, tiếp tục giữ tới Dừng, screen-off/background
+- [ ] Rớt USB → reconnect giữ stay_elapsed, reset chuỗi fix
+- [ ] Stop khôi phục GPS thật (không sót worker)
+
+### Android giả lập (LDPlayer/MuMu/AVD)
+- [ ] Backend emu được chọn, UI hiển thị đúng backend + mock=false
+- [ ] Fallback warn hiện cảnh báo khi rơi vào cmd
+- [ ] Strict policy chặn fallback cmd
+
+### iOS USB
+- [ ] Start Route / Static / Stay / Stop với DVT
+- [ ] Rớt tunnel → RECONNECTING, HUD hiện số lần thử + ngân sách
+
+### iOS WiFi
+- [ ] Khoá màn hình → WAITING_FOR_UNLOCK (thông điệp), mở khoá → resume giữ nguyên route index
+- [ ] last-known endpoint được thử trước, không quét /24 nếu thành công
+
+### Khác
+- [ ] Xuất gói debug → mở ZIP kiểm không có UDID/IP/serial
+- [ ] Drag waypoint trên bản đồ → OSRM chỉ snap 1 lần sau dragend
+- [ ] Chèn điểm giữa / đảo ngược tuyến / undo-redo
+- [ ] Tốc độ >200 km/h: Enter lần 1 cảnh báo, lần 2 xác nhận
+- [ ] pip install . trong venv sạch → giao diện web mở được

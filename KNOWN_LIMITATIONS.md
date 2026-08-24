@@ -92,12 +92,21 @@ allow` là chưa đủ; phải vào Tuỳ chọn nhà phát triển → "Chọn 
 giả". App phát hiện được tình huống này (probe qua `dumpsys location`) và báo
 rõ thay vì chạy mà không đặt được gì.
 
-### Companion APK chưa build được
+### Companion APK: project build được nhưng chưa có APK nhị phân trong repo
 
-`android_companion/` chỉ có `AndroidManifest.xml`, `MainActivity.kt`,
-`MockLocationService.kt`. **Không có** `build.gradle`, gradle wrapper, hay
-`res/`. Đây là mã nguồn tham khảo, **chưa phải project build được**. README đã
-được sửa để nói đúng điều này.
+`android_companion/` từ 2.1.0 là **Gradle project đầy đủ**
+(`gradle assembleDebug`) với protocol v2 (handshake + ACK). CI build APK ở mỗi
+push và tải artifact lên. Nhưng **repo chưa commit file
+`bumpspoof-companion.apk`** vào `core/resources/android/` — cho tới khi bạn copy
+artifact đó vào đây, nút "Tự cài Companion" sẽ báo "Build này chưa kèm APK".
+Xem `core/resources/android/README.md`.
+
+### Vị trí companion vẫn mang cờ mock
+
+Companion dùng đúng API test provider của Android (`addTestProvider`
++ `setTestProviderLocation`), nên hệ thống đánh dấu vị trí là mock như thiết kế.
+App **báo trung thực** trạng thái này ở màn Thiết bị/Mô phỏng và **không** tìm
+cách che nó.
 
 ---
 
@@ -153,10 +162,13 @@ thì độ cao lùi về mặc định 10 m — chuyến vẫn chạy.
 
 ## 6. Giao diện
 
-### Chưa có màn hình Settings
+### Cài đặt đã có — nhưng một số tinh chỉnh vẫn là theo phiên
 
-Nhiễu GPS, tốc độ, thời gian nghỉ là **theo phiên**. Đóng app là mất. Chỉ
-"tour đã lưu" giữ lại được thiết lập, và chỉ khi tải tour đó.
+Màn **Cài đặt** (web UI) lưu bền vững qua `~/.bumpspoof/settings.json`: tốc độ,
+nhiễu, nghỉ chân, định tuyến, kết nối, chính sách fallback Android, mặc định
+Stay… Tuy nhiên các giá trị đang chạy chỉ được áp vào engine **live** cho nhóm
+khoá được liệt kê trong `Api.set_settings`; những gì không nằm trong danh sách
+đó áp từ phiên kế tiếp. "Tour đã lưu" vẫn giữ thiết lập riêng của tour.
 
 ### Chưa có auto-discovery thiết bị
 

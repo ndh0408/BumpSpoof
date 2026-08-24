@@ -7,6 +7,56 @@ Version chỉ định nghĩa ở một chỗ: `core/__init__.py`.
 
 ---
 
+## [2.1.0] — Production hardening
+
+### Thêm
+
+- **Trạng thái transport có cấu trúc** (`core/transport/status.py`): BackendId,
+  MockState, ErrorCode + câu tiếng Việt cho người dùng. UI/Doctor/log cùng đọc
+  một hình dạng thay vì `_mode` private hay parse chuỗi.
+- **Giữ vị trí lâu (Stay)**: STATIC + StayProfile — preset 3/5/10 phút/không
+  giới hạn, tick ~1,5 s, hết giờ toast rồi tiếp tục giữ tới khi Dừng. Timer đo
+  bằng `time.monotonic()`; rớt kết nối không reset đồng hồ giữ vị trí.
+- **Telemetry phiên chạy**: số fix thành công/thất bại/chưa xác nhận, chuỗi fix
+  liên tục, tuổi fix gần nhất, trạng thái reconnect (lần thử + ngân sách còn
+  lại hoặc vô hạn). Backend có ACK thì đếm fix đã áp; không thì ghi rõ
+  `best_effort`.
+- **Companion protocol v2**: bắt tay `hello/hello_ack`, ACK/error từng fix,
+  giới hạn khung 64 KB, bind loopback trên máy Android, JSON lỗi không làm sập
+  service; tương thích ngược frame v1 (bỏ qua type/fix_id).
+- **Tự cài Companion**: thiếu companion mà build có APK đi kèm thì tự
+  `adb install -r`; nút Cài/Kiểm tra Companion và Mở Developer Options ở màn
+  Thiết bị.
+- **Chính sách fallback Android**: `auto | warn | strict` — strict không tự rơi
+  vào `cmd location`.
+- **Doctor theo nền tảng** (`android_diagnostics` / `ios_diagnostics`) với mức
+  `UNKNOWN` trung thực cho mục ROM/iOS không kiểm từ xa được.
+- **Wizard schema v2** (`~/.bumpspoof/wizard.json`): hoàn thành theo từng nền
+  tảng, migrate boolean cũ, có "Chạy lại hướng dẫn".
+- **Waypoint editor hoàn thiện**: kéo badge waypoint trên bản đồ (chỉ gọi API
+  sau dragend), chèn điểm giữa hai điểm, đảo ngược tuyến — tất cả có undo/redo.
+- **Gói debug đã lọc** (`Xuất gói debug`): ZIP chứa doctor + trạng thái
+  transport + settings whitelist + đuôi log; loại UDID/IP/serial/secret.
+- **Preset môi trường GPS** (Thành phố/Nông thôn/Trong nhà/Tắt/Tùy chỉnh) đặt
+  nhiễu mặc định; cài đặt mới: chính sách fallback, mặc định Stay, nhịp Stay.
+
+### Đổi
+
+- **Packaging**: wheel giờ ship `ui_bridge`/`tile_server` + toàn bộ `webui/`
+  (giao diện web chạy được ngay sau `pip install .`), pywebview là dependency
+  cứng, APK companion đi kèm qua package data.
+- **Version 2.1.0** đồng bộ: core ↔ installer ↔ companion gradle (có test chặn
+  drift).
+- OSRM host/tuỳ chọn fallback/timeout trong Cài đặt giờ **có tác dụng thật**
+  (truyền vào `snap_road`); trước đây chỉ ghi settings rồi bị bỏ qua.
+
+### An toàn & trung thực
+
+- Không tuyên bố companion = `isMock=false`; trạng thái mock báo đúng bản chất
+  test-provider của từng backend.
+- Tách "fix đã gửi" khỏi "fix điện thoại đã áp dụng" (ACK) — không đếm best-
+  effort như confirmed.
+
 ## [Chưa phát hành]
 
 ### Giao diện mới (pywebview + WebView2)

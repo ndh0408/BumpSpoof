@@ -1,6 +1,5 @@
 """Debug bundle — the ZIP must explain the link without leaking identities."""
 
-import io
 import json
 import zipfile
 

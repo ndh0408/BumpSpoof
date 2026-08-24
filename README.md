@@ -70,13 +70,18 @@ quyền Administrator**.
 
 Máy tính cần `adb` trong PATH. Bật **USB debugging**. App thử lần lượt:
 
-1. **Companion APK** — nguồn ở [`android_companion/`](android_companion/), rồi
-   `Developer Options → Chọn app mock location → BumpSpoof Companion`.
+1. **Companion APK** — **tự cài từ APK đi kèm**: nếu máy chưa có companion và
+   build có sẵn `bumpspoof-companion.apk`, app tự chạy `adb install -r` khi kết
+   nối (không cần cài tay). Sau đó vẫn phải chọn thủ công:
+   `Developer Options → Chọn app mock location → BumpSpoof Companion` (bước này
+   Android bắt làm tay — app không tự bật được). Companion nói **giao thức v2**:
+   bắt tay `hello/hello_ack` và **ACK từng fix**, nên HUD biết fix nào đã được
+   điện thoại áp dụng thật sự (phân biệt với gói chỉ mới gửi đi).
 
-   > ⚠️ Thư mục này hiện **chỉ có mã nguồn tham khảo** (`AndroidManifest.xml`,
-   > `MainActivity.kt`, `MockLocationService.kt`). Chưa có `build.gradle`,
-   > gradle wrapper hay `res/`, nên **chưa build thành APK được**. Xem
-   > [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Hai đường dưới không cần APK.
+   > Companion là một Gradle project đầy đủ tại [`android_companion/`](android_companion/)
+   > (`gradle assembleDebug`). CI build APK ở mỗi push và tải artifact lên.
+   > Vị trí do test provider cung cấp **mang cờ mock của Android** — xem mục
+   > "Tương thích ứng dụng bên thứ ba" dưới đây.
 
 2. **Console giả lập** — `adb emu geo fix`. Dùng cho **mọi giả lập nền QEMU**:
    AVD của Android Studio, LDPlayer, MuMu, BlueStacks. Đặt vị trí ở tầng giả
@@ -85,6 +90,29 @@ Máy tính cần `adb` trong PATH. Bật **USB debugging**. App thử lần lư�
 3. **`cmd location`** — Android 10+, **không cần APK**, chạy được trên **máy
    thật** và cloud-phone. App tự cấp `mock_location` cho adb shell. Vị trí tạo
    ra mang cờ `isFromMockProvider = true`.
+
+Chính sách fallback (Cài đặt › Kết nối): **warn** (mặc định) — rơi vào backend
+hạn chế thì cảnh báo nổi; **auto** — im lặng; **strict** — không tự rơi vào
+`cmd location`. Màn Thiết bị luôn hiển thị backend đang chạy, trạng thái mock
+và cảnh báo tương ứng.
+
+### Tương thích ứng dụng bên thứ ba
+
+Một số ứng dụng kiểm tra Mock Location bằng nhiều tín hiệu:
+`Location.isMock()`, tín hiệu toàn vẹn thiết bị, tính nhất quán chuyển động,
+chính sách location nền và heuristic phía server. BumpSpoof **không cam kết**
+mọi ứng dụng sẽ chấp nhận vị trí mô phỏng và **không tìm cách vượt qua** các cơ
+chế kiểm tra đó:
+
+- Companion / `cmd location`: vị trí do *test provider* cung cấp → Android đánh
+  dấu mock, một số app sẽ từ chối.
+- Console giả lập (`geo fix`): nạp ở tầng phần cứng ảo, hệ điều hành khách thấy
+  như GPS thật — nhưng đây là môi trường giả lập, không phải máy thật.
+- iOS (DVT/DtSimulate): Core Location mô phỏng trong tiến trình, không có khái
+  niệm cờ mock công khai.
+
+Trạng thái mock của từng backend hiển thị trung thực ngay trong app (màn Thiết
+bị và màn Mô phỏng).
 
 Giả lập không chạy được companion thì không sao — chọn **Android**, bấm
 **↻ Làm mới thiết bị**, thấy serial rồi **▶ Chạy**.
@@ -137,6 +165,23 @@ ghi cứng.
    đầu thấy nhảy cóc.
 3. Bật **Bám đường thật (OSRM)** và chọn loại đường (ô tô / đi bộ / xe đạp).
 4. **▶ Chạy tuyến theo map**.
+
+### Giữ vị trí lâu (Stay)
+
+Màn **MÔ PHỎNG** › *Giữ vị trí lâu*: đứng yên một chỗ để thử ứng dụng cần vị trí
+liên tục / nền. Chọn preset **3 · 5 · 10 phút** hoặc **Không giới hạn**, bấm
+**Giữ vị trí tại điểm hiện tại**:
+
+- Vẫn là chế độ STATIC của engine (không có worker thứ hai), refresh chậm
+  ~1,5 s với nhiễu nhẹ liên quan thời gian (OU process) — không phải random
+  jitter từng tick.
+- **Hết giờ chỉ báo toast "Đã hoàn tất thời gian giữ vị trí" rồi app TIẾP TỤC
+  giữ** tới khi bấm Dừng — timer thông báo, không tự dừng.
+- Telemetry hiển thị: thời gian đã giữ, số fix thành công/thất bại, chuỗi fix
+  liên tục, tuổi fix gần nhất. Backend có ACK (companion v2) thì đếm fix đã
+  được áp; không thì ghi rõ `best_effort` (đếm gói đã gửi).
+- Rớt kết nối ngắn không reset đồng hồ giữ vị trí — chỉ reset chuỗi fix liên
+  tục. Đổi điểm hoặc chạy phiên mới mới reset.
 
 ### Các nút khác
 
@@ -204,6 +249,8 @@ ghi lại. App thay bằng một `Session` có pool cộng đệm PNG trên đĩ
 
 ```
 main.py                 # điểm chạy
+ui_bridge.py            # cầu nối web UI ↔ core (Api + UiBus, hàng đợi sự kiện)
+tile_server.py          # HTTP loopback phục vụ webui/ + đệm ảnh bản đồ
 tools/stability_probe.py         # đo độ ổn định kết nối (rớt / tự phục hồi)
 core/
   models.py             # từ vựng chung: Coordinate, EngineState + bảng chuyển trạng thái
@@ -216,23 +263,27 @@ core/
   noise.py              # nhiễu GPS tự nhiên
   places.py             # 320 địa điểm VN + lọc theo vùng + geocoding
   tours.py              # 12 tuyến dựng sẵn, sinh từ 320 địa điểm
-  storage.py            # tour / yêu thích / thiết bị đã nhớ
+  storage.py            # tour / yêu thích / thiết bị đã nhớ / wizard v2
   tiles.py              # đệm ảnh bản đồ + tái dùng kết nối
-  diagnostics.py        # tự kiểm "doctor": Python/deps/adb/mạng → PASS/WARN/FAIL
+  resources.py          # định vị tài liệu đóng gói (checkout/wheel/frozen)
+  debug_bundle.py       # ZIP gỡ lỗi đã lọc (không UDID/IP/secret)
+  diagnostics.py        # doctor hệ thống + doctor Android/iOS → PASS/WARN/UNKNOWN/FAIL
   logging_setup.py      # log ra file xoay vòng, che UDID/PSK trước khi ghi
-  engine.py             # phát tuyến, nghỉ chân, độ cao, tự nối lại
+  engine.py             # phát tuyến, nghỉ chân, độ cao, tự nối lại, StayProfile + telemetry
   transport/
     base.py             # giao diện chung cho mọi transport
-    android_adb.py      # Android qua ADB + companion
+    status.py           # BackendId/MockState/ErrorCode — trạng thái có cấu trúc
+    android_adb.py      # Android qua ADB: companion v2 (ACK), emu, cmd + fallback policy
     ios.py              # iOS: DVT (17+) + DtSimulateLocation (16), USB & WiFi
     ios_wifi.py         # dò iPhone trên LAN (mDNS + quét TCP)
-ui/
+webui/                  # giao diện web mặc định (HTML/CSS/JS + Leaflet, offline fonts)
+ui/                     # giao diện Tk cũ (--tk)
   app.py                # cửa sổ chính
   dispatcher.py         # cầu nối luồng nền → luồng Tk (hàng đợi + gộp cập nhật)
   control_panel.py      # cột điều khiển
   map_panel.py          # bản đồ + marker
   joystick.py, theme.py
-android_companion/      # nguồn APK companion
+android_companion/      # project Gradle đầy đủ của companion APK (protocol v2)
 legacy/                 # bản một-file cũ (tham khảo)
 ```
 
@@ -282,7 +333,7 @@ legacy/                 # bản một-file cũ (tham khảo)
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| Rớt kết nối giữa chuyến | App tự thử lại trong **30 phút** (giãn cách 2→60 giây), **giữ nguyên vị trí trên tuyến** nên nối lại là đi tiếp đúng chỗ (xem §8). |
+| Rớt kết nối giữa chuyến | Mặc định app tự thử lại **không giới hạn** tới khi bấm Dừng (giãn cách 2→60 giây), **giữ nguyên vị trí trên tuyến** nên nối lại là đi tiếp đúng chỗ. Đặt giới hạn thời gian ở Cài đặt › Kết nối (xem §8). |
 | iPhone đứng im giữa chuyến | Chạy `py -3.13 tools/stability_probe.py 150` để xem có rớt thật không. |
 | Khoá màn hình khi dùng **WiFi** | **Không chạy được** — xem §8. Dùng USB, hoặc đặt `Cài đặt → Màn hình & Độ sáng → Tự động khoá → Không bao giờ`. |
 | Khoá màn hình khi dùng **USB** | Chạy bình thường. Đo 150 giây: 300/300 gói tới máy, 0 rớt. Đây là cách để treo qua đêm. |
@@ -343,7 +394,8 @@ nuốt gói bình thường kể cả khi tunnel đã chết, nên đếm ở đ
 
 ### Nếu vẫn rớt giữa đêm
 
-App thử nối lại trong **30 phút** (giãn cách 2s → 60s), giữ nguyên vị trí trên
+App thử nối lại **không giới hạn theo mặc định** (giãn cách 2s → 60s; đặt
+giới hạn phút ở Cài đặt › Kết nối), giữ nguyên vị trí trên
 tuyến nên nối lại là đi tiếp đúng chỗ. Ngoài ra, kể cả khi kênh chết hẳn thì
 **vị trí giả cuối cùng vẫn nằm nguyên trên máy** — iPhone đứng im ở đó chứ
 không bật lại vị trí thật.

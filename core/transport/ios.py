@@ -79,9 +79,11 @@ except Exception:
     _REMOTEPAIRING_OK = False
 
 try:
-    from pymobiledevice3.exceptions import ConnectionTerminatedError
+    from pymobiledevice3.exceptions import ConnectionTerminatedError, NoDeviceConnectedError
 except Exception:
     class ConnectionTerminatedError(Exception):
+        pass
+    class NoDeviceConnectedError(Exception):
         pass
 
 from .ios_wifi import python_hint, tls_psk_supported
@@ -179,6 +181,7 @@ class IOSTransport(BaseTransport):
         self._legacy = False
         self._pushed = 0          # fixes the device actually accepted
         self._last_push = 0.0     # monotonic time of the last accepted fix
+        self._clear_on_teardown = False
 
     # ── capability / status ──────────────────────────────────────────────────
 
@@ -289,6 +292,10 @@ class IOSTransport(BaseTransport):
             return False
         self._error = ""
         self._status = "Đang mở kết nối / tunnel…"
+        # A channel ending by itself is a disconnect, not an instruction to
+        # reveal the phone's real GPS. Only disconnect(clear_location=True)
+        # flips this flag before teardown.
+        self._clear_on_teardown = False
         self._ready.clear()
         self._running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -304,7 +311,7 @@ class IOSTransport(BaseTransport):
         try:
             asyncio.run(self._serve())
         except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
+            self._error = _friendly_error(e)
             self._ready.set()
 
     async def _serve(self) -> None:
@@ -333,7 +340,7 @@ class IOSTransport(BaseTransport):
             self._ready.set()
             await self._pump()
         except Exception as e:
-            self._error = f"{type(e).__name__}: {e}"
+            self._error = _friendly_error(e)
             self._ready.set()
         finally:
             await self._teardown()
@@ -592,7 +599,8 @@ class IOSTransport(BaseTransport):
         return False
 
     async def _teardown(self) -> None:
-        if self._sim is not None:
+        clear_location = self._clear_on_teardown
+        if clear_location and self._sim is not None:
             try:
                 await _aw(self._sim.clear())
             except Exception:
@@ -613,6 +621,7 @@ class IOSTransport(BaseTransport):
                 pass
         self._sim = self._dvt_ctx = self._tunnel_ctx = self._proxy = self._rsd = None
         self._wifi_service = self._dial_ctx = None
+        self._clear_on_teardown = True
 
     # ── injection (called from the engine thread) ────────────────────────────
 
@@ -647,7 +656,8 @@ class IOSTransport(BaseTransport):
         """Fixes the device has actually accepted (not merely queued)."""
         return self._pushed
 
-    def disconnect(self) -> None:
+    def disconnect(self, clear_location: bool = True) -> None:
+        self._clear_on_teardown = bool(clear_location)
         self._running = False
         if self._loop is not None and self._queue is not None:
             try:
@@ -661,6 +671,15 @@ class IOSTransport(BaseTransport):
 
 
 # ── module helpers ───────────────────────────────────────────────────────────
+
+def _friendly_error(exc: BaseException) -> str:
+    if isinstance(exc, NoDeviceConnectedError):
+        return (
+            "Không mở được phiên pairing WiFi. Mở khóa iPhone, giữ cùng mạng "
+            "LAN rồi thử lại; không cần cắm USB nếu máy vẫn còn Trust/pairing."
+        )
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 def _major(version: str) -> int:
     try:

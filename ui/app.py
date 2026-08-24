@@ -2,18 +2,31 @@
 app.py — BumpSpoof main window (controller).
 
 Wires the map, the control panel, the movement engine, and the two device
-transports together. All engine callbacks arrive on the engine thread and are
-marshalled back onto the Tk main thread with `self.after`.
+transports together.
+
+Two threading rules run through the whole file:
+
+  1. **Only the Tk thread touches widgets.** Worker threads never call `.get()`
+     on a Tk variable and never configure a widget. Settings are snapshotted
+     into a plain dict before the worker starts (`_snapshot_settings`), and
+     everything coming back goes through `self.dispatch`.
+  2. **`self.after` is never called from a worker.** It re-enters the Tcl
+     interpreter from the wrong thread, which mostly works and occasionally
+     takes the process down with no Python traceback. `UiDispatcher` replaces
+     it with a queue drained on the Tk thread.
 """
 
+import os
 import re
 import threading
+import time
 from tkinter import messagebox
 from typing import List, Optional, Tuple
 
 import customtkinter as ctk
 
 from core.engine import SpoofEngine
+from core.errors import user_message_for
 from core.logging_setup import get_logger
 from core.places import VN_CENTER, VN_PLACES, geocode, note_of, places_in
 from core.route import snap_road
@@ -24,6 +37,7 @@ from core.transport.ios import IOSTransport
 from core.transport import ios_wifi
 from . import theme
 from .control_panel import ControlPanel
+from .dispatcher import UiDispatcher, snapshot
 from .map_panel import MapPanel
 
 log = get_logger("ui")
@@ -81,19 +95,52 @@ class BumpSpoofApp(ctk.CTk):
         self._target: Optional[Coord] = None
         self._run_hint_shown = False
         self._center_next = False
-        self._latest = None
-        self._ui_pending = False
         self._wifi_found = []
         self._android = AndroidTransport()
         self._ios = IOSTransport()
+        # `engine`/`transport` are written by the start worker and read by the
+        # stop worker, so the handover needs a lock of its own.
+        self._run_lock = threading.Lock()
+        self._stopping = False
+        self._closing = False
+
+        self.dispatch = UiDispatcher(self)
 
         self._build_ui()
         self._bind_keys()
+        self._install_crash_handler()
+        self.dispatch.start(on_error=self._on_dispatch_error)
         self._refresh_menus()
         self._show_effective_speed()
         self.on_rest_change()
         self.on_refresh_devices()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ── crash handling ────────────────────────────────────────────────────────
+
+    def _install_crash_handler(self) -> None:
+        """
+        Catch anything a Tk callback throws.
+
+        Without this Tkinter prints the traceback to a console the user does
+        not have and carries on as if nothing happened, so a broken button just
+        appears to do nothing.
+        """
+        self.report_callback_exception = self._on_unhandled  # type: ignore[assignment]
+
+    def _on_unhandled(self, exc_type, exc, tb) -> None:
+        log.exception("Lỗi không bắt được trong callback UI",
+                      exc_info=(exc_type, exc, tb))
+        try:
+            self._set_status(user_message_for(exc).splitlines()[0], "error")
+            messagebox.showerror(
+                "Lỗi không mong muốn",
+                f"{user_message_for(exc)}\n\n({exc_type.__name__})")
+        except Exception:
+            pass
+
+    def _on_dispatch_error(self, exc: BaseException) -> None:
+        log.exception("Lỗi trong callback UI đã xếp hàng", exc_info=exc)
 
     # ── UI construction ───────────────────────────────────────────────────────
 
@@ -139,11 +186,35 @@ class BumpSpoofApp(ctk.CTk):
             side="left", fill="y", pady=8
         )
 
+    #: Compass heading for each walk key. The panel has always advertised
+    #: "phím ← ↑ → ↓ hoặc WASD", but only the arrows were ever bound — so half
+    #: the documented control simply did nothing.
+    WALK_KEYS = {
+        "Up": 0, "Down": 180, "Left": 270, "Right": 90,
+        "w": 0, "s": 180, "a": 270, "d": 90,
+        "W": 0, "S": 180, "A": 270, "D": 90,
+    }
+
     def _bind_keys(self):
-        headings = {"<Up>": 0, "<Down>": 180, "<Left>": 270, "<Right>": 90}
-        for key, hd in headings.items():
-            self.bind(key, lambda _e, h=hd: self._key_move(h))
-            self.bind(key.replace("<", "<KeyRelease-"), lambda _e: self._key_release())
+        for key, heading in self.WALK_KEYS.items():
+            self.bind(f"<{key}>", lambda e, h=heading: self._key_move(h, e))
+            self.bind(f"<KeyRelease-{key}>", self._key_release)
+
+    @staticmethod
+    def _typing_in_a_text_field(event) -> bool:
+        """
+        True when the keypress belongs to an entry box, not to the joystick.
+
+        The bindings live on the toplevel, so without this check typing "sa"
+        into the search box or a speed into the km/h field also walked the
+        avatar south-west.
+        """
+        widget = getattr(event, "widget", None)
+        try:
+            cls = widget.winfo_class()
+        except Exception:
+            return False
+        return cls in ("Entry", "TEntry", "Text")
 
     # ── map interaction ───────────────────────────────────────────────────────
 
@@ -214,7 +285,7 @@ class BumpSpoofApp(ctk.CTk):
 
     def _pair_wifi_worker(self):
         res = self._ios.enable_wifi_pairing()
-        def apply():
+        def apply():  # noqa: E306  (runs on the Tk thread via the dispatcher)
             if res.get("ok"):
                 name = res.get("name", "iPhone")
                 self._set_status(f"✅ Đã bật WiFi cho {name}. Rút cáp được rồi.", "ok")
@@ -233,7 +304,7 @@ class BumpSpoofApp(ctk.CTk):
                     "Không bật được WiFi",
                     f"{err}\n\nKiểm tra: iPhone ĐANG cắm USB, đã mở khoá, "
                     "và đã bấm 'Tin cậy máy tính này'.")
-        self.after(0, apply)
+        self.dispatch.post(apply)
 
     def on_deep_scan(self):
         self._set_status("Đang quét dải mạng /24… (mất ~30s)", "info")
@@ -246,7 +317,7 @@ class BumpSpoofApp(ctk.CTk):
         # rather than making the user find a second button.
         result = ios_wifi.discover_sync(timeout=6.0, deep_scan=deep)
         if not result.devices and not deep:
-            self.after(0, lambda: self._set_status(
+            self.dispatch.post(lambda: self._set_status(
                 "mDNS không thấy gì — đang quét mạng LAN…", "info"))
             result = ios_wifi.discover_sync(timeout=6.0, deep_scan=True)
         def apply():
@@ -260,7 +331,7 @@ class BumpSpoofApp(ctk.CTk):
                 self.cp.device_menu.configure(values=["Không thấy iPhone trên WiFi"])
                 self.cp.device_var.set("Không thấy iPhone trên WiFi")
                 self._set_status(result.explain(), "warn")
-        self.after(0, apply)
+        self.dispatch.post(apply)
 
     def on_refresh_devices(self):
         if self.cp.platform.get() == "iOS" and self.cp.link.get() == "WiFi":
@@ -301,7 +372,7 @@ class BumpSpoofApp(ctk.CTk):
             else:
                 self.cp.device_menu.configure(values=["Không thấy iPhone (USB?)"])
                 self.cp.device_var.set("Không thấy iPhone (USB?)")
-        self.after(0, apply)
+        self.dispatch.post(apply)
 
     # ── places ─────────────────────────────────────────────────────────────────
 
@@ -320,7 +391,7 @@ class BumpSpoofApp(ctk.CTk):
                 self._go_to((lat, lon), name)
             else:
                 self._set_status(f"Không tìm thấy “{query}”.", "warn")
-        self.after(0, apply)
+        self.dispatch.post(apply)
 
     def on_region_selected(self, region: str):
         """Repopulate the place list for the chosen region."""
@@ -457,20 +528,31 @@ class BumpSpoofApp(ctk.CTk):
             filetypes=[("Tuyến GPX/KML/CSV", "*.gpx *.kml *.csv"), ("Tất cả", "*.*")])
         if not path:
             return
-        pts = routefile.load_route(path)
+        # `load_route_checked` knows *which* of the three unrelated causes
+        # applied — missing file, too large, or a header without a lat/lon
+        # column. The forgiving `load_route` collapses all of them into an
+        # empty list, so the dialog had to guess on the user's behalf.
+        try:
+            pts = routefile.load_route_checked(path)
+        except routefile.FileImportError as exc:
+            log.warning("Nhập tuyến thất bại: %s", exc.detail or exc)
+            self._set_status(exc.user_message.splitlines()[0], "warn")
+            messagebox.showwarning("Không nhập được", exc.user_message)
+            return
         if not pts:
-            self._set_status("Không đọc được toạ độ từ file (GPX/KML/CSV?).", "warn")
+            self._set_status("File không chứa toạ độ nào đọc được.", "warn")
             messagebox.showwarning(
                 "Không nhập được",
-                "File không chứa toạ độ hợp lệ, hoặc quá lớn / sai định dạng.\n"
-                "Hỗ trợ: GPX (trkpt/rtept/wpt), KML (coordinates), CSV (lat,lon).")
+                "File mở được nhưng không có toạ độ hợp lệ nào.\n\n"
+                "Hỗ trợ: GPX (trkpt/rtept/wpt), KML (coordinates), "
+                "CSV (cột lat/lon, có hoặc không có dòng tiêu đề).")
             return
         self.waypoints.extend(pts)
         self.map.add_waypoints_bulk(self.waypoints)
         self.map.draw_waypoint_path(self.waypoints)
         self.cp.wp_label.configure(text=f"Số điểm trên tuyến: {len(self.waypoints)}")
         self.map.center(*pts[0], zoom=11)
-        self._set_status(f"Đã nhập {len(pts)} điểm từ {path.rsplit('/', 1)[-1]}.", "ok")
+        self._set_status(f"Đã nhập {len(pts)} điểm từ {os.path.basename(path)}.", "ok")
 
     def on_export_route(self):
         from tkinter import filedialog
@@ -507,7 +589,7 @@ class BumpSpoofApp(ctk.CTk):
                              "error" if has_fail else "ok")
             (messagebox.showerror if has_fail else messagebox.showinfo)(
                 "Chẩn đoán hệ thống", report)
-        self.after(0, show)
+        self.dispatch.post(show)
 
     def on_open_logs(self):
         from core import logging_setup
@@ -622,12 +704,18 @@ class BumpSpoofApp(ctk.CTk):
         if self.engine and self.engine.running:
             self.engine.set_joystick(heading, magnitude)
 
-    def _key_move(self, heading: float):
-        if self.engine and self.engine.running:
+    def _key_move(self, heading: float, event=None):
+        if event is not None and self._typing_in_a_text_field(event):
+            return
+        engine = self.engine
+        if engine and engine.running:
             self.cp.joystick.nudge(heading, 1.0)
 
-    def _key_release(self):
-        if self.engine and self.engine.running:
+    def _key_release(self, event=None):
+        if event is not None and self._typing_in_a_text_field(event):
+            return
+        engine = self.engine
+        if engine and engine.running:
             self.cp.joystick.nudge(0.0, 0.0)
 
     # ── start / stop ────────────────────────────────────────────────────────────
@@ -669,70 +757,127 @@ class BumpSpoofApp(ctk.CTk):
                 return
 
         target = self._target or (self.waypoints[-1] if self.waypoints else VN_CENTER)
+        settings = self._snapshot_settings()
+        waypoints = list(self.waypoints)
         self._set_running_ui(True)
         self._set_status("Đang chuẩn bị…", "info")
         threading.Thread(
-            target=self._begin_worker, args=(mode, transport, target), daemon=True
+            target=self._begin_worker,
+            args=(mode, transport, target, waypoints, settings),
+            daemon=True, name="bumpspoof-start",
         ).start()
 
-    def _begin_worker(self, mode: str, transport, target: Coord):
+    def _start_cancelled(self) -> bool:
+        """
+        Should the start worker give up on planning?
+
+        True once the window is closing or a stop has been requested. Polled
+        between routing legs, so a 1900 km snap abandons in ~2 s instead of
+        holding the process open for the rest of its ten minutes.
+        """
+        if self._closing:
+            return True
+        with self._run_lock:
+            return self._stopping
+
+    def _snapshot_settings(self) -> dict:
+        """
+        Freeze every control the run depends on — on the Tk thread, before the
+        worker exists.
+
+        The worker used to call `.get()` on these Tk variables itself, which is
+        a Tcl call from the wrong thread. It also meant a slider nudged while a
+        1900 km route was being planned silently changed the run that was still
+        being set up.
+        """
+        return snapshot({
+            "snap": self.cp.snap.get,
+            "snap_profile": self.cp.snap_profile.get,
+            "terrain": self.cp.terrain.get,
+            "noise": self.cp.noise.get,
+            "loop": self.cp.loop.get,
+            "pingpong": self.cp.pingpong.get,
+            "rest": self.cp.rest.get,
+            "speed_ms": self._base_speed,
+            "platform": self.cp.platform.get,
+        })
+
+    def _begin_worker(self, mode: str, transport, target: Coord,
+                      waypoints: List[Coord], s: dict):
+        connected = False
         try:
             pts = None
             snap = None
             if mode == "route":
-                pts = list(self.waypoints)
-                if self.cp.snap.get():
+                pts = list(waypoints)
+                if s.get("snap"):
                     def progress(done, total):
-                        self.after(0, lambda: self._set_status(
+                        self.dispatch.post(lambda: self._set_status(
                             f"Đang tìm đường thật… chặng {done}/{total}", "info"))
                     progress(0, len(pts) - 1)
-                    prof = SNAP_PROFILES.get(self.cp.snap_profile.get(), "driving")
-                    snap = snap_road(pts, prof, on_progress=progress)
+                    prof = SNAP_PROFILES.get(s.get("snap_profile"), "driving")
+                    # Snapping a cross-country tour is ~320 requests. Without a
+                    # cancel hook, closing the window left this thread walking
+                    # the whole thing — and `should_cancel` existed but nothing
+                    # ever passed it, so the ability was real and unreachable.
+                    snap = snap_road(pts, prof, on_progress=progress,
+                                     should_cancel=self._start_cancelled)
+                    if snap.cancelled:
+                        log.info("Bỏ dở việc tìm đường (app đang đóng hoặc đã dừng)")
+                        return
                     pts = snap.points
                     # Never let a failed lookup pass as a real route: a
                     # straight leg across a province is the "teleport" the
                     # user sees, so say so instead of starting quietly.
                     if not snap.ok:
-                        self.after(0, lambda s=snap: self._warn_snap(s))
+                        self.dispatch.post(lambda s=snap: self._warn_snap(s))
 
             profile = None
-            if mode == "route" and self.cp.terrain.get():
+            if mode == "route" and s.get("terrain"):
                 def eprog(done, total):
-                    self.after(0, lambda: self._set_status(
+                    self.dispatch.post(lambda: self._set_status(
                         f"Đang lấy độ cao địa hình… {done}/{total}", "info"))
                 profile = build_profile(pts, on_progress=eprog)
-                self.after(0, lambda p=profile: self._set_status(p.summary(), "info"))
+                self.dispatch.post(lambda p=profile: self._set_status(p.summary(), "info"))
 
-            self.after(0, lambda: self._set_status("Đang kết nối thiết bị…", "info"))
+            self.dispatch.post(lambda: self._set_status("Đang kết nối thiết bị…", "info"))
             if not transport.connect():
                 msg = transport.status() or "Kết nối thất bại."
-                self.after(0, lambda: self._fail_start(msg))
+                self.dispatch.post(lambda m=msg: self._fail_start(m, transport))
                 return
+            connected = True
 
             engine = SpoofEngine(transport, self._on_update, self._on_state)
-            engine.noise.sigma_m = self.cp.noise.get()
-            engine.speed_ms = self._base_speed()
-            engine.loop = self.cp.loop.get()
-            engine.pingpong = self.cp.pingpong.get()
-            engine.rest_seconds = self.cp.rest.get()
+            engine.noise.sigma_m = s.get("noise") or 0.0
+            engine.speed_ms = s.get("speed_ms") or SPEED_PRESETS["Xe máy"] / 3.6
+            engine.loop = bool(s.get("loop"))
+            engine.pingpong = bool(s.get("pingpong"))
+            engine.rest_seconds = s.get("rest") or 0.0
             if mode == "route":
                 stops = snap.waypoint_dists if snap is not None else None
                 engine.set_route(pts, rest_stops=stops, elevation=profile)
-                self.after(0, lambda p=pts, d=(snap.draw_points if snap else None):
-                              self.map.draw_route(p, d))
+                self.dispatch.post(lambda p=pts, d=(snap.draw_points if snap else None):
+                                   self.map.draw_route(p, d))
             else:
                 engine.set_static(target)
 
-            self.engine = engine
-            self.transport = transport
+            with self._run_lock:
+                self.engine = engine
+                self.transport = transport
             engine.start()
-            self.after(0, lambda: self._on_started(mode))
+            self.dispatch.post(lambda: self._on_started(mode))
         except Exception as e:
             # Bind the message now: `e` is cleared when the except block ends,
             # but this lambda runs later on the Tk thread, so referencing `e`
             # inside it would raise NameError and swallow the real error.
+            log.exception("Khởi động thất bại")
             msg = f"{type(e).__name__}: {e}"
-            self.after(0, lambda m=msg: self._fail_start(m))
+            # A transport that connected before the failure owns a live thread
+            # and an open tunnel. `_fail_start` used to disconnect
+            # `self.transport`, which is only assigned *after* this point — so
+            # on every failed start the connection was simply abandoned.
+            failed = transport if connected else None
+            self.dispatch.post(lambda m=msg, t=failed: self._fail_start(m, t))
 
     def _on_started(self, mode: str):
         self._center_next = True
@@ -808,24 +953,33 @@ class BumpSpoofApp(ctk.CTk):
         self._set_status(snap.summary(), "warn")
         messagebox.showwarning("Không tìm được đường thật", snap.summary())
 
-    def _fail_start(self, message: str):
+    def _fail_start(self, message: str, transport=None):
         log.error("Khởi động tuyến thất bại: %s", message)
         self._set_running_ui(False)
         self._set_status(message, "error")
         messagebox.showerror("Kết nối thất bại", message)
+        # Tear the link down off the Tk thread — an iOS disconnect joins its
+        # asyncio worker and can take seconds, which would freeze the window.
+        if transport is not None:
+            threading.Thread(target=self._close_transport, args=(transport,),
+                             daemon=True, name="bumpspoof-cleanup").start()
+        with self._run_lock:
+            self.engine = None
+            self.transport = None
+
+    @staticmethod
+    def _close_transport(transport) -> None:
         try:
-            if self.transport:
-                self.transport.disconnect()
+            transport.disconnect()
         except Exception:
-            pass
-        self.engine = None
-        self.transport = None
+            log.exception("Lỗi khi đóng transport")
 
     def on_pause(self):
-        if not self.engine:
+        engine = self.engine
+        if not engine:
             return
-        paused = not self.engine.paused
-        self.engine.pause(paused)
+        paused = not engine.paused
+        engine.pause(paused)
         self.cp.btn_pause.configure(text="▶  Tiếp tục" if paused else "⏸  Tạm dừng")
         self._set_status("Đã tạm dừng." if paused else "Đang chạy…",
                          "warn" if paused else "ok")
@@ -833,23 +987,45 @@ class BumpSpoofApp(ctk.CTk):
     def on_stop(self):
         self._set_running_ui(False)
         self._set_status("Đang dừng…", "info")
-        threading.Thread(target=self._stop_worker, daemon=True).start()
+        self._request_stop()
 
-    def _stop_worker(self):
-        engine, transport = self.engine, self.transport
-        self.engine = None
-        self.transport = None
+    def _request_stop(self) -> bool:
+        """
+        Start exactly one stop, whoever asked for it.
+
+        Both the Stop button and the engine's own "done"/"error" callback end
+        the run, and they can fire together — a route that finishes just as the
+        user presses Stop. Two stop workers then raced to call
+        `transport.disconnect()` on the same object.
+        """
+        with self._run_lock:
+            if self._stopping:
+                return False
+            if self.engine is None and self.transport is None:
+                return False
+            self._stopping = True
+            engine, transport = self.engine, self.transport
+            self.engine = None
+            self.transport = None
+        threading.Thread(target=self._stop_worker, args=(engine, transport),
+                         daemon=True, name="bumpspoof-stop").start()
+        return True
+
+    def _stop_worker(self, engine, transport):
         try:
             if engine:
                 engine.stop()
         except Exception:
-            pass
+            log.exception("Lỗi khi dừng engine")
         try:
             if transport:
                 transport.disconnect()
         except Exception:
-            pass
-        self.after(0, self._stopped_ui)
+            log.exception("Lỗi khi ngắt transport")
+        finally:
+            with self._run_lock:
+                self._stopping = False
+        self.dispatch.post(self._stopped_ui)
 
     def _stopped_ui(self):
         self.map.clear_position()
@@ -861,24 +1037,25 @@ class BumpSpoofApp(ctk.CTk):
 
     # ── engine callbacks (engine thread → marshalled to UI thread) ────────────
 
-    # The engine now pushes up to 8 fixes/s so the phone sees smooth motion.
-    # The Tk canvas cannot keep up with that: each marker move also relifts six
-    # tag groups over every canvas item. Redraw at most UI_FPS times a second
-    # and always with the freshest fix — the device rate is unaffected.
-    UI_FPS = 5
+    # The engine pushes up to 8 fixes/s so the phone sees smooth motion. The Tk
+    # canvas cannot keep up: each marker move also relifts six tag groups over
+    # every canvas item. The redraw rate is therefore set by the dispatcher's
+    # poll interval (UiDispatcher(interval_ms=40) → 25 Hz) combined with
+    # post_latest() coalescing, NOT by a constant here — a `UI_FPS = 5` was
+    # left behind when that changed, referenced by nothing and quietly wrong.
+    # The device send rate is unaffected either way.
 
     def _on_update(self, fix: dict, meta: dict):
-        self._latest = (fix, meta)
-        if self._ui_pending:
-            return
-        self._ui_pending = True
-        self.after(int(1000 / self.UI_FPS), self._flush_update)
+        """
+        Called on the ENGINE thread. Must not touch a widget or call `after`.
 
-    def _flush_update(self):
-        self._ui_pending = False
-        latest = self._latest
-        if latest is not None:
-            self._apply_update(*latest)
+        `post_latest` collapses the stream onto one pending redraw, so the map
+        always shows the newest fix and never accumulates a backlog. The old
+        version used a plain `_ui_pending` boolean written from the engine
+        thread and cleared from the Tk thread — a lost race there left the flag
+        stuck at True and froze the display for the rest of the trip.
+        """
+        self.dispatch.post_latest("fix", lambda: self._apply_update(fix, meta))
 
     def _apply_update(self, fix: dict, meta: dict):
         if self._center_next:
@@ -903,12 +1080,13 @@ class BumpSpoofApp(ctk.CTk):
             self.lbl_prog.configure(text="Đứng yên")
 
     def _on_state(self, text: str, kind: str):
+        """Called on the ENGINE thread — marshalled, never applied here."""
         def apply():
             self._set_status(text, kind)
             if kind in ("done", "error"):
                 self._set_running_ui(False)
-                threading.Thread(target=self._stop_worker, daemon=True).start()
-        self.after(0, apply)
+                self._request_stop()
+        self.dispatch.post(apply)
 
     # ── small helpers ────────────────────────────────────────────────────────
 
@@ -931,12 +1109,102 @@ class BumpSpoofApp(ctk.CTk):
             return f"{h}h{m:02d}m"
         return f"{m:02d}:{s:02d}"
 
+    #: How long closing waits for the device link to be released before giving
+    #: up and exiting anyway. An iOS teardown clears the simulated location and
+    #: closes the tunnel, which is worth a short wait — but never an unbounded
+    #: one, because a wedged phone must not make the window unclosable.
+    SHUTDOWN_GRACE_S = 6.0
+
     def _on_close(self):
+        """
+        Shut down in order: stop playback, release the device, close the log,
+        destroy the window.
+
+        This used to run `engine.stop()` and `transport.disconnect()` inline on
+        the Tk thread. Both join worker threads — up to 3 s and 12 s
+        respectively — so clicking the X froze the window for as long as
+        fifteen seconds with no repaint, which reads as a crash.
+        """
+        if self._closing:
+            return
+        self._closing = True
+        log.info("Đang tắt BumpSpoof…")
+
+        with self._run_lock:
+            engine, transport = self.engine, self.transport
+            self.engine = None
+            self.transport = None
+            # A stop already in flight owns a transport this method can no
+            # longer see: `_request_stop` clears self.engine/self.transport
+            # *before* handing them to its worker. Reading only those two
+            # fields therefore concluded "nothing to release" and exited
+            # immediately — killing the daemon stop worker mid-disconnect, so
+            # the tunnel stayed open and the phone kept the fake location.
+            # Pressing ■ Dừng and then X is enough to hit it, and a route that
+            # finishes on its own triggers the same stop without any clicking.
+            stop_in_flight = self._stopping
+
+        # Cut the fix stream immediately and without blocking: stop() bumps the
+        # generation, so the worker is inert from this instant even if its
+        # thread has not unwound yet.
+        if engine is not None:
+            try:
+                engine.stop(timeout=0.0)
+            except Exception:
+                log.exception("Lỗi khi dừng engine lúc thoát")
+
+        self._set_status("Đang ngắt kết nối thiết bị…", "info")
+        for button in (self.cp.btn_stop, self.cp.btn_route, self.cp.btn_free):
+            button.configure(state="disabled")
+
+        released = threading.Event()
+        if transport is not None:
+            threading.Thread(
+                target=lambda: (self._close_transport(transport), released.set()),
+                daemon=True, name="bumpspoof-shutdown",
+            ).start()
+        elif stop_in_flight:
+            # Wait for the in-flight stop worker to finish its disconnect
+            # rather than racing it to process exit.
+            threading.Thread(target=lambda: (self._await_stop_worker(),
+                                             released.set()),
+                             daemon=True, name="bumpspoof-shutdown").start()
+        else:
+            released.set()
+
+        self._await_release(released, deadline=self.SHUTDOWN_GRACE_S)
+
+    def _await_stop_worker(self, poll: float = 0.05) -> None:
+        """Block until the stop worker has cleared `_stopping`, or we run out
+        of grace. Runs on a background thread, never on the Tk thread."""
+        deadline = time.monotonic() + self.SHUTDOWN_GRACE_S
+        while time.monotonic() < deadline:
+            with self._run_lock:
+                if not self._stopping:
+                    return
+            time.sleep(poll)
+        log.warning("Worker dừng chưa xong khi thoát — ngắt kết nối có thể dở dang")
+
+    def _await_release(self, released: threading.Event, deadline: float) -> None:
+        """
+        Poll for the teardown from the Tk event loop so the window keeps
+        repainting, then exit — on time, whatever the device is doing.
+        """
+        if released.is_set() or deadline <= 0:
+            if not released.is_set():
+                log.warning("Ngắt kết nối quá %.0fs — thoát luôn",
+                            self.SHUTDOWN_GRACE_S)
+            self._finish_close()
+            return
+        self.after(100, lambda: self._await_release(released, deadline - 0.1))
+
+    def _finish_close(self) -> None:
         try:
-            if self.engine:
-                self.engine.stop()
-            if self.transport:
-                self.transport.disconnect()
+            self.dispatch.stop()
         except Exception:
             pass
-        self.destroy()
+        log.info("BumpSpoof đã đóng cửa sổ")
+        try:
+            self.destroy()
+        except Exception:
+            pass

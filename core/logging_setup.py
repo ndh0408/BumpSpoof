@@ -75,8 +75,14 @@ def setup_logging(level: int = logging.INFO, console: bool = True) -> logging.Lo
     except Exception:
         pass  # console-only is an acceptable fallback
 
-    if console:
-        ch = logging.StreamHandler(sys.stderr)
+    # A PyInstaller windowed executable deliberately has no stdio streams:
+    # sys.stderr is None. Logging.StreamHandler accepts that at construction
+    # time, then crashes on the first warning while trying to write to it.
+    stream = sys.stderr
+    if (console and stream is not None
+            and callable(getattr(stream, "write", None))
+            and not getattr(stream, "closed", False)):
+        ch = logging.StreamHandler(stream)
         ch.setLevel(logging.WARNING)
         ch.setFormatter(fmt)
         ch.addFilter(redactor)

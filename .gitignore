@@ -6,6 +6,10 @@ __pycache__/
 build/
 dist/
 *.spec
+# ...except the PyInstaller spec, which is source, not build output.
+# packaging/BUILD.md tells you to build with it, so a fresh clone that ignored it
+# could not produce the .exe at all.
+!packaging/bumpspoof.spec
 
 # Virtual envs
 .venv/
@@ -22,6 +26,18 @@ htmlcov/
 # BumpSpoof runtime data (user-local; never commit device metadata or caches)
 .bumpspoof/
 *.log
+
+# Secrets / credentials — never commit these. Code-signing material (see
+# packaging/BUILD.md §3) and any local .env belong outside the repo entirely;
+# these patterns are the last line of defence, not the first.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
 
 # OS / editor
 .DS_Store

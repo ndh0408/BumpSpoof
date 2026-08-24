@@ -2,6 +2,14 @@
 
 **Ngày:** 2026-08-20 · **Phiên bản:** 2.0.0
 
+> ⚠️ **ẢNH CHỤP CỦA MỘT PHIÊN CŨ — ĐÃ BỊ THAY THẾ** *(ghi chú thêm 2026-08-20)*
+>
+> File này ghi lại các lỗ hổng tính năng tìm thấy trong phiên audit đầu và **không**
+> được cập nhật theo code sau đó. Bản đánh giá còn hiệu lực là
+> [`AUDIT_REPORT.md`](AUDIT_REPORT.md); khi hai file mâu thuẫn, `AUDIT_REPORT.md`
+> đúng. Số test của từng module đếm bằng
+> `py -3.13 -m pytest tests/<file> --collect-only -q | tail -1`, đừng tin số chép cứng.
+
 Câu hỏi: *"BumpSpoof đã thực sự đầy đủ chức năng để là một sản phẩm GPS-simulation
 desktop hoàn chỉnh chưa, hay vẫn thiếu?"* — trả lời bằng đối chiếu README ↔ UI ↔
 engine ↔ transport ↔ storage ↔ **hành vi runtime thật**, không chỉ đọc README.
@@ -98,7 +106,7 @@ kèm. Các km trong README là bịa.
 | **GAP-004** | Chẩn đoán / Doctor + About + mở log | P1 | `core/diagnostics.py`: kiểm Python/deps/WiFi-TLS-PSK/adb/thư mục/mạng → PASS/WARN/FAIL. Expose ở UI (nút 🩺 Chẩn đoán, ℹ️ Giới thiệu, 📁 Mở log) **và** CLI `main.py --doctor`. 5 test. |
 | **GAP-005** | Logging ra file | P1 | `core/logging_setup.py`: RotatingFileHandler ở `~/.bumpspoof/logs/`, **filter che UDID/UUID/long-hex** (không lộ PSK/pairing). Wire vào main.py + controller. 6 test (có test che secret). |
 | **GAP-002** | Xuất GPX/KML/CSV ra UI | P2 | Nút 💾 Xuất GPX. Không còn orphan. |
-| **GAP-006** | Nhập GPX/KML/CSV | P2 | `core/routefile.py`: parse GPX/KML/CSV, **chặn XML-bomb/XXE** (từ chối DOCTYPE/ENTITY, dùng defusedxml nếu có), cap kích thước, range-check toạ độ. Nút 📂 Nhập. 9 test. |
+| **GAP-006** | Nhập GPX/KML/CSV | P2 | `core/routefile.py`: parse GPX/KML/CSV, **chặn XML-bomb/XXE** (từ chối DOCTYPE/ENTITY, dùng defusedxml nếu có), cap kích thước, range-check toạ độ. Nút 📂 Nhập. 39 test (`tests/test_routefile.py`). |
 
 ---
 

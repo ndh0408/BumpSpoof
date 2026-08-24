@@ -45,3 +45,16 @@ def test_log_writes_redacted(tmp_path, monkeypatch):
     content = (logdir / "b.log").read_text(encoding="utf-8")
     assert "DEADBEEF-1122334455667788" not in content
     assert "device" in content
+
+
+def test_setup_skips_console_handler_without_stderr(tmp_path, monkeypatch):
+    """Windowed PyInstaller builds have sys.stderr = None and must still boot."""
+    base = ls.logging.getLogger("bumpspoof")
+    monkeypatch.setattr(base, "handlers", [])
+    monkeypatch.setattr(ls, "LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(ls, "LOG_FILE", str(tmp_path / "logs" / "b.log"))
+    monkeypatch.setattr(ls, "_configured", False)
+    monkeypatch.setattr(ls.sys, "stderr", None)
+    logger = ls.setup_logging(console=True)
+    logger.warning("Cảnh báo tiếng Việt không được làm app sập")
+    assert not any(type(h) is ls.logging.StreamHandler for h in logger.handlers)

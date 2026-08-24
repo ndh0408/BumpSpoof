@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <!--
+    No <meta http-equiv="Content-Security-Policy"> with connect-src here yet:
+    phase 3 adds a localhost tile server and the policy has to admit it. It is
+    written once, when we know the port shape, rather than written now and
+    quietly widened later.
+  -->
+  <title>BumpSpoof — Giả lập vị trí GPS</title>
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+
+<!--
+  The shell. Four fixed regions and one that stretches, exactly as measured
+  from design/01-chay-tuyen.html:
+
+      titlebar  46px  ─────────────────────────────────
+      rail      78px │ panel 368px │ stage (fills: 1154 at 1600 wide)
+                     │             │
+                     │             │ actionbar 78px
+
+  Screens swap only the panel body and the stage overlays; the titlebar, rail
+  and action bar are byte-identical across all eight app screens in the
+  design, so they live here once instead of per screen.
+-->
+<div class="app">
+
+  <!-- ── title bar ──────────────────────────────────────────────────────── -->
+  <header class="titlebar">
+    <div class="titlebar__brand">
+      <span class="titlebar__mark"></span>
+      <span>BumpSpoof</span>
+      <span class="titlebar__version" data-bind="version">2.0.0</span>
+    </div>
+
+    <div class="titlebar__spacer"></div>
+
+    <!-- Device pill: the one piece of state visible from every screen. -->
+    <button class="device-pill" id="device-pill" type="button">
+      <span class="device-pill__dot" data-bind="device-state"></span>
+      <span class="device-pill__body">
+        <span class="device-pill__name" data-bind="device-name">Chưa có thiết bị</span>
+        <span class="device-pill__meta" data-bind="device-meta">Bấm để chọn</span>
+      </span>
+    </button>
+
+    <div class="titlebar__actions">
+      <button class="icon-btn" type="button" data-window="minimize" aria-label="Thu nhỏ">
+        <svg aria-hidden="true"><use href="#i-minus"/></svg>
+      </button>
+      <button class="icon-btn" type="button" data-window="maximize" aria-label="Phóng to">
+        <svg aria-hidden="true"><use href="#i-square"/></svg>
+      </button>
+      <button class="icon-btn icon-btn--danger" type="button" data-window="close" aria-label="Đóng">
+        <svg aria-hidden="true"><use href="#i-x"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ── rail ───────────────────────────────────────────────────────────── -->
+  <!-- Six destinations. "Tự do" is deliberately absent: the design reaches it
+       from the action bar as a MODE of the route screen, not as its own tab. -->
+  <nav class="rail" id="rail" aria-label="Điều hướng chính"></nav>
+
+  <!-- ── panel ──────────────────────────────────────────────────────────── -->
+  <section class="panel" id="panel" aria-live="polite">
+    <div class="panel__head">
+      <h1 class="panel__title" data-bind="panel-title">Tuyến</h1>
+      <p class="panel__subtitle" data-bind="panel-subtitle">Chưa có tuyến nào</p>
+    </div>
+    <div class="panel__body" id="panel-body"></div>
+  </section>
+
+  <!-- ── stage: map + floating overlays + action bar ────────────────────── -->
+  <main class="stage">
+    <div class="stage__map" id="map">
+      <!-- Phase 3 mounts Leaflet here, fed by the app's own tile cache.
+           Until then this holds the placeholder below so the shell can be
+           reviewed at full size. -->
+      <div class="map-placeholder" id="map-placeholder">
+        <svg aria-hidden="true"><use href="#i-map-pin"/></svg>
+        <p>Bản đồ gắn ở giai đoạn 3<br><span class="dim">Leaflet, dùng lại đệm ảnh của core/tiles.py</span></p>
+      </div>
+
+      <!-- Map tool selector — top left. -->
+      <div class="floater floater--tl map-tools" role="radiogroup" aria-label="Công cụ bản đồ">
+        <button class="map-tool" type="button" role="radio" aria-checked="true" data-tool="draw">
+          <svg aria-hidden="true"><use href="#i-map-pin"/></svg><span>Chấm tuyến</span>
+        </button>
+        <button class="map-tool" type="button" role="radio" aria-checked="false" data-tool="jump">
+          <svg aria-hidden="true"><use href="#i-zap"/></svg><span>Nhảy tới</span>
+        </button>
+        <button class="map-tool" type="button" role="radio" aria-checked="false" data-tool="free">
+          <svg aria-hidden="true"><use href="#i-gamepad-2"/></svg><span>Tự do</span>
+        </button>
+      </div>
+
+      <!-- Quick search — top centre-right in the design. -->
+      <div class="floater quick-search" id="quick-search">
+        <label class="input input--bare">
+          <svg class="input__icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input class="input__field" type="search" placeholder="Tìm địa điểm ở Việt Nam…"
+                 id="quick-search-field" autocomplete="off">
+          <kbd class="kbd">Ctrl K</kbd>
+        </label>
+        <!-- Kết quả 320 điểm nội bộ + Nominatim, đổ vào bằng textContent. -->
+        <div class="quick-search__list hidden" id="quick-search-list"></div>
+      </div>
+
+      <!-- Map controls — right edge, stacked. -->
+      <div class="floater floater--tr map-controls" aria-label="Điều khiển bản đồ">
+        <button class="icon-btn" type="button" data-map="zoom-in" aria-label="Phóng to">
+          <svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button class="icon-btn" type="button" data-map="zoom-out" aria-label="Thu nhỏ">
+          <svg aria-hidden="true"><use href="#i-minus"/></svg></button>
+        <button class="icon-btn" type="button" data-map="locate" aria-label="Về vị trí hiện tại">
+          <svg aria-hidden="true"><use href="#i-locate-fixed"/></svg></button>
+        <button class="icon-btn" type="button" data-map="layers" aria-label="Lớp bản đồ">
+          <svg aria-hidden="true"><use href="#i-layers"/></svg></button>
+        <button class="icon-btn" type="button" data-map="measure" aria-label="Đo khoảng cách">
+          <svg aria-hidden="true"><use href="#i-ruler"/></svg></button>
+      </div>
+
+      <!-- Live HUD — bottom left. Hidden until a run starts. -->
+      <div class="floater floater--bl hud hidden" id="hud">
+        <div class="hud__head">
+          <span class="chip chip--live"><span class="chip__dot"></span>ĐANG PHÁT TUYẾN</span>
+          <span class="hud__rate mono" data-bind="hud-rate">—</span>
+        </div>
+        <div class="metric-group">
+          <div class="metric">
+            <span class="metric__label">Toạ độ</span>
+            <span class="metric__value" data-bind="hud-coord">—</span>
+          </div>
+          <div class="metric-divider"></div>
+          <div class="metric metric--live">
+            <span class="metric__label">Tốc độ</span>
+            <span class="metric__value" data-bind="hud-speed">—</span>
+          </div>
+          <div class="metric-divider"></div>
+          <div class="metric">
+            <span class="metric__label">Độ cao</span>
+            <span class="metric__value" data-bind="hud-alt">—</span>
+          </div>
+          <div class="metric-divider"></div>
+          <div class="metric">
+            <span class="metric__label">Hướng</span>
+            <span class="metric__value" data-bind="hud-bearing">—</span>
+          </div>
+        </div>
+        <div class="hud__chips" data-bind="hud-chips"></div>
+      </div>
+
+      <!-- Legend + scale — bottom right. -->
+      <div class="floater floater--br legend">
+        <p class="section-label">Chú giải</p>
+        <ul class="legend__list">
+          <li><i class="legend__swatch legend__swatch--passed"></i>Điểm đã qua</li>
+          <li><i class="legend__swatch legend__swatch--ahead"></i>Điểm sắp tới</li>
+          <li><i class="legend__swatch legend__swatch--route"></i>Tuyến bám đường</li>
+          <li><i class="legend__swatch legend__swatch--done"></i>Đoạn đã phát</li>
+        </ul>
+        <div class="legend__scale"><span class="legend__bar"></span><span class="mono">200 km</span></div>
+      </div>
+
+      <!-- Toast rail for transient warnings (sea leg, snap failure, drops). -->
+      <div class="toast-rail" id="toast-rail" aria-live="polite"></div>
+    </div>
+
+    <!-- ── action bar ───────────────────────────────────────────────────── -->
+    <div class="actionbar" id="actionbar">
+      <button class="btn btn--go btn--lg" type="button" data-act="start-route">
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-play"/></svg>
+        Chạy tuyến
+      </button>
+      <button class="btn btn--lg" type="button" data-act="pause" disabled>
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-pause"/></svg>
+        <span class="btn__label">Tạm dừng</span>
+      </button>
+      <button class="btn btn--danger btn--lg" type="button" data-act="stop" disabled>
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-square"/></svg>
+        Dừng &amp; khôi phục GPS thật
+      </button>
+      <button class="btn btn--lg" type="button" data-act="hold-exit" disabled>
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-square"/></svg>
+        Giữ &amp; thoát
+      </button>
+      <button class="btn btn--lg hidden" type="button" data-act="resume-run">
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-refresh-cw"/></svg>
+        Tiếp tục chuyến cũ
+      </button>
+      <button class="btn btn--lg" type="button" data-act="free-mode">
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-gamepad-2"/></svg>
+        Chế độ tự do
+      </button>
+
+      <div class="actionbar__spacer"></div>
+
+      <!-- Progress cluster, right-aligned, visible only during a run. -->
+      <div class="run-progress hidden" id="run-progress">
+        <div class="run-progress__head">
+          <span class="metric__label">Tiến độ <b data-bind="progress-pct">0%</b></span>
+          <span class="metric__label">ETA <b class="mono" data-bind="progress-eta">—</b></span>
+        </div>
+        <div class="progress"><div class="progress__fill" data-bind="progress-fill" style="width:0%"></div></div>
+        <p class="run-progress__detail" data-bind="progress-detail">—</p>
+      </div>
+
+      <button class="btn btn--ghost" type="button" data-act="open-logs">
+        <svg class="btn__icon" aria-hidden="true"><use href="#i-folder-open"/></svg>
+        Log
+      </button>
+    </div>
+  </main>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -11,13 +11,24 @@ the noise layer, and pushes each fix to the device. Three modes:
 
 The device is refreshed every tick even when standing still, because some apps
 treat a stale mock fix as "GPS lost".
+
+Lifecycle is a single `EngineState` rather than a handful of booleans, and each
+worker carries a *generation* stamped at start. `stop()` bumps the generation,
+so a worker that is wedged inside a slow transport call can never push another
+fix once it wakes up — even if the join timed out and a new run has begun. That
+is the property the old code lacked: a `stop()` whose join expired left the old
+thread alive and free to keep sending, and the next `start()` then ran a second
+worker against the same device.
 """
+
+from __future__ import annotations
 
 import threading
 import time
 from typing import Callable, List, Optional
 
 from .geo import Coord, destination
+from .models import EngineState, can_transition
 from .noise import GpsNoise
 from .route import Polyline
 
@@ -33,10 +44,18 @@ RECONNECT_MAX_DELAY = 60.0
 # leaving a trip running overnight cares about. Half an hour rides out a router
 # reboot or a long WiFi sulk without pretending a dead setup will heal.
 RECONNECT_BUDGET = 1800.0
+RECONNECT_BACKOFF = 1.8
 
 TICK = 0.5        # default seconds between fixes (slow speeds)
 MIN_TICK = 0.12   # fastest we're willing to push the transport
-MAX_STEP_M = 12.0 # keep each fix within ~12 m of the last one
+MAX_STEP_M = 12.0  # keep each fix within ~12 m of the last one
+
+#: How long `stop()` waits for the worker before giving up on a clean exit.
+#: Expiring is not a correctness problem any more — the generation guard makes
+#: the abandoned worker inert — but it is worth logging.
+STOP_JOIN_TIMEOUT = 5.0
+
+_PAUSE_POLL = 0.1  # how often a paused worker re-checks for resume/stop
 
 
 def tick_for(speed_ms: float) -> float:
@@ -71,6 +90,8 @@ class SpoofEngine:
         self.loop = False
         self.pingpong = False
         self.walk_speed = 1.3            # m/s, joystick full deflection
+        # Per-run reconnect budget. None means keep trying until the user stops.
+        self.reconnect_budget_s: Optional[float] = RECONNECT_BUDGET
 
         self._mode = Mode.STATIC
         self._poly: Optional[Polyline] = None
@@ -87,30 +108,75 @@ class SpoofEngine:
         self.rest_seconds = 0.0
         self._rest_at: List[float] = []
         self._rest_done: set = set()
-        self._rest_until = 0.0
+        # Seconds of rest still owed. Held as a *remaining* duration rather
+        # than an absolute deadline so that pausing the trip also pauses the
+        # coffee break instead of letting it tick away in the background.
+        self._rest_left = 0.0
+        self._rest_reason = ""
+        # Long-haul schedule. Disabled unless configure_schedule() enables it.
+        self._break_every_s = 0.0
+        self._break_duration_s = 0.0
+        self._sleep_every_s = 0.0
+        self._sleep_duration_s = 0.0
+        self._drive_since_break = 0.0
+        self._drive_since_sleep = 0.0
 
-        self._running = False
-        self._paused = False
-        self._lock = threading.Lock()
+        self._state = EngineState.IDLE
+        self._generation = 0
+        self._lock = threading.RLock()
+        self._wake = threading.Event()   # lets stop() cut a sleep short
         self._thread: Optional[threading.Thread] = None
+        # Monotonic time of the last fix the device actually accepted. The
+        # reconnect budget is measured from here, not from the start of each
+        # reconnect — see _reconnect().
+        self._last_progress = 0.0
+
+    # ── state machine ────────────────────────────────────────────────────────
+
+    @property
+    def state(self) -> EngineState:
+        with self._lock:
+            return self._state
+
+    def _set_state(self, dst: EngineState) -> bool:
+        """
+        Move to `dst` if the machine allows it. Caller must hold the lock.
+
+        Returns False for a rejected transition instead of raising: the losing
+        side of a stop/finish race should quietly stand down, not explode.
+        """
+        if not can_transition(self._state, dst):
+            return False
+        self._state = dst
+        return True
+
+    @property
+    def running(self) -> bool:
+        """True while a run is in progress (including paused/reconnecting)."""
+        return self.state.is_active
+
+    @property
+    def paused(self) -> bool:
+        return self.state is EngineState.PAUSED
 
     # ── configuration ────────────────────────────────────────────────────────
 
     @property
     def current(self) -> Coord:
-        return self._current
+        with self._lock:
+            return self._current
 
     def set_route(self, points: List[Coord], rest_stops: Optional[List[float]] = None,
                   elevation=None) -> None:
         if not points:
             raise ValueError("set_route cần ít nhất 1 điểm.")
         with self._lock:
-            self._poly = Polyline(list(points))
+            self._poly = Polyline([tuple(p) for p in points])
             self._traveled = 0.0
             self._direction = 1
             self._done = False
             self._mode = Mode.ROUTE
-            self._current = points[0]
+            self._current = tuple(points[0])
             self.elevation = elevation
             # Skip the start and the finish: pausing before you set off, or
             # after you've arrived, isn't a rest stop.
@@ -119,23 +185,86 @@ class SpoofEngine:
                 d for d in (rest_stops or []) if 0 < d < length
             )
             self._rest_done = set()
-            self._rest_until = 0.0
+            self._rest_left = 0.0
+            self._rest_reason = ""
+            self._drive_since_break = 0.0
+            self._drive_since_sleep = 0.0
             self.noise.reset()
 
     def set_static(self, coord: Coord) -> None:
         with self._lock:
-            self._current = coord
+            self._current = tuple(coord)
             self._mode = Mode.STATIC
             self._joystick = (0.0, 0.0)
             self.noise.reset()
 
+    def configure_schedule(self, break_every_s: float = 0.0,
+                           break_duration_s: float = 0.0,
+                           sleep_every_s: float = 0.0,
+                           sleep_duration_s: float = 0.0) -> None:
+        """Configure automatic breaks/sleep for a long route."""
+        with self._lock:
+            self._break_every_s = max(0.0, float(break_every_s))
+            self._break_duration_s = max(0.0, float(break_duration_s))
+            self._sleep_every_s = max(0.0, float(sleep_every_s))
+            self._sleep_duration_s = max(0.0, float(sleep_duration_s))
+
+    def snapshot(self) -> dict:
+        """Serializable progress used to resume after an app/device restart."""
+        with self._lock:
+            return {
+                "mode": self._mode,
+                "current": [float(self._current[0]), float(self._current[1])],
+                "traveled_m": float(self._traveled),
+                "direction": int(self._direction),
+                "rest_left_s": float(self._rest_left),
+                "rest_reason": self._rest_reason,
+                "rest_done_m": sorted(float(d) for d in self._rest_done),
+                "drive_since_break_s": float(self._drive_since_break),
+                "drive_since_sleep_s": float(self._drive_since_sleep),
+            }
+
+    def restore_progress(self, data: dict) -> None:
+        """Restore a validated checkpoint after set_route()/set_static()."""
+        if not isinstance(data, dict):
+            return
+        with self._lock:
+            if self._mode == Mode.ROUTE and self._poly is not None:
+                try:
+                    traveled = float(data.get("traveled_m", 0.0))
+                except (TypeError, ValueError):
+                    traveled = 0.0
+                self._traveled = max(0.0, min(self._poly.length, traveled))
+                self._direction = -1 if data.get("direction") == -1 else 1
+                self._done = False
+                coord, heading = self._poly.sample(self._traveled)
+                self._current, self._heading = coord, heading
+                raw_done = data.get("rest_done_m", [])
+                if isinstance(raw_done, (list, tuple)):
+                    self._rest_done = {
+                        float(d) for d in raw_done
+                        if isinstance(d, (int, float)) and 0 <= float(d) <= self._poly.length
+                    }
+            else:
+                raw = data.get("current")
+                if isinstance(raw, (list, tuple)) and len(raw) == 2:
+                    try:
+                        lat, lon = float(raw[0]), float(raw[1])
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        if -90 <= lat <= 90 and -180 <= lon <= 180:
+                            self._current = (lat, lon)
+            self._rest_left = max(0.0, float(data.get("rest_left_s", 0.0) or 0.0))
+            self._rest_reason = str(data.get("rest_reason", "") or "")
+            self._drive_since_break = max(
+                0.0, float(data.get("drive_since_break_s", 0.0) or 0.0))
+            self._drive_since_sleep = max(
+                0.0, float(data.get("drive_since_sleep_s", 0.0) or 0.0))
+
     def teleport(self, coord: Coord) -> None:
         """Jump instantly to a spot and hold it (switches to free/standing)."""
-        with self._lock:
-            self._current = coord
-            self._mode = Mode.STATIC
-            self._joystick = (0.0, 0.0)
-            self.noise.reset()
+        self.set_static(coord)
 
     def set_joystick(self, heading_deg: float, magnitude: float) -> None:
         with self._lock:
@@ -145,73 +274,193 @@ class SpoofEngine:
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
-    @property
-    def running(self) -> bool:
-        return self._running
+    def start(self) -> bool:
+        """
+        Begin playback. Returns False if a run is already in progress.
 
-    @property
-    def paused(self) -> bool:
-        return self._paused
+        The check and the state change happen under one lock, so two threads
+        racing to press Play cannot both win and spawn a worker each.
+        """
+        with self._lock:
+            if self._state.is_active:
+                return False
+            if not self._set_state(EngineState.STARTING):
+                return False
+            self._generation += 1
+            generation = self._generation
+            self._wake.clear()
+            thread = threading.Thread(
+                target=self._run, args=(generation,),
+                name=f"bumpspoof-engine-{generation}", daemon=True,
+            )
+            self._thread = thread
+        thread.start()
+        return True
 
-    def start(self) -> None:
-        if self._running:
-            return
-        self._running = True
-        self._paused = False
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+    def pause(self, value: bool = True) -> None:
+        with self._lock:
+            if value and self._state is EngineState.RUNNING:
+                self._set_state(EngineState.PAUSED)
+            elif not value and self._state is EngineState.PAUSED:
+                self._set_state(EngineState.RUNNING)
+        self._wake.set()
 
-    def pause(self, value: bool) -> None:
-        self._paused = value
+    def resume(self) -> None:
+        self.pause(False)
 
-    def stop(self) -> None:
-        self._running = False
-        t = self._thread
-        if t and t.is_alive() and t is not threading.current_thread():
-            t.join(timeout=3)
-        self._thread = None
+    def stop(self, timeout: float = STOP_JOIN_TIMEOUT) -> None:
+        """
+        End the run and make the worker inert, whether or not it exits in time.
+
+        Bumping the generation is the part that matters: a worker stuck in a
+        20-second transport call will find its generation stale the moment it
+        returns and will exit without pushing anything further. The join is
+        best-effort politeness on top of that guarantee.
+        """
+        with self._lock:
+            thread = self._thread
+            if self._state.is_terminal and thread is None:
+                self._state = EngineState.IDLE
+                return
+            self._generation += 1          # every live worker is now stale
+            self._set_state(EngineState.STOPPING)
+            self._thread = None
+        self._wake.set()
+
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+        with self._lock:
+            self._set_state(EngineState.IDLE)
+            self._wake.clear()
+
+    def _is_current(self, generation: int) -> bool:
+        """Is this worker still the one in charge?"""
+        with self._lock:
+            return self._generation == generation
+
+    def _sleep(self, seconds: float, generation: int) -> bool:
+        """
+        Sleep, but wake immediately on stop/pause. False means "stand down".
+
+        Using an Event instead of time.sleep() is what makes Stop feel instant
+        during a 60-second reconnect backoff.
+        """
+        if seconds > 0:
+            self._wake.wait(seconds)
+        return self._is_current(generation)
 
     # ── main loop ─────────────────────────────────────────────────────────────
 
-    def _run(self) -> None:
+    def _run(self, generation: int) -> None:
+        with self._lock:
+            if self._generation != generation:
+                return                      # stopped before we even started
+            self._set_state(EngineState.RUNNING)
+
         last = time.monotonic()
-        while self._running:
-            if self._paused:
-                time.sleep(0.1)
-                last = time.monotonic()
-                continue
+        # Absolute deadline for the next fix, so latency in one tick does not
+        # accumulate into a slow, drifting clock over a multi-hour trip.
+        next_due = last
+        self._last_progress = last      # the reconnect budget starts counting here
+        try:
+            while self._is_current(generation):
+                if self.state is EngineState.PAUSED:
+                    self._wake.wait(_PAUSE_POLL)
+                    self._wake.clear()
+                    last = time.monotonic()
+                    next_due = last
+                    continue
 
-            now = time.monotonic()
-            dt = min(now - last, 1.0)   # clamp so a lag spike can't teleport us
-            last = now
+                now = time.monotonic()
+                dt = min(now - last, 1.0)   # clamp so a lag spike can't teleport us
+                last = now
 
-            fix = self._advance(dt)
-            if fix is None:             # route finished, no loop
-                self._on_state("Hoàn thành tuyến.", "done")
-                self._running = False
-                break
+                fix = self._advance(dt)
+                if fix is None:             # route finished, no loop
+                    self._finish(generation, "Hoàn thành tuyến.", "done",
+                                 EngineState.DONE)
+                    return
 
-            noisy = self.noise.apply(fix)
-            ok = self.transport.send_location(
+                noisy = self.noise.apply(fix)
+                ok = self._push(noisy, generation)
+                if ok is None:              # stopped mid-push
+                    return
+                if not ok:
+                    if not self._reconnect(generation):
+                        if self._is_current(generation):
+                            self._finish(
+                                generation,
+                                "Mất kết nối thiết bị quá lâu — đã dừng.", "error",
+                                EngineState.ERROR)
+                        return
+                    # Reconnecting took real time; don't let that gap teleport
+                    # the dot forward, and restart the send cadence from now.
+                    last = time.monotonic()
+                    next_due = last
+
+                self._emit_update(noisy)
+
+                # Keep a steady send rate. Advancing an absolute deadline (as
+                # opposed to sleeping a fixed interval) means tunnel latency is
+                # absorbed rather than added, so the phone's speedometer stays
+                # honest over a long run.
+                tick = tick_for(noisy.get("speed", 0.0))
+                next_due += tick
+                delay = next_due - time.monotonic()
+                if delay < -tick:
+                    next_due = time.monotonic()   # fell far behind; resynchronise
+                if not self._sleep(max(0.0, delay), generation):
+                    return
+                self._wake.clear()
+        except Exception as exc:            # a worker must never die silently
+            self._finish(generation, f"Lỗi bộ điều khiển: {type(exc).__name__}: {exc}",
+                         "error", EngineState.ERROR)
+            raise
+
+    def _push(self, noisy: dict, generation: int) -> Optional[bool]:
+        """
+        Hand one fix to the transport. None means "we were stopped, give up".
+
+        The generation is re-checked immediately before the call so a stopped
+        engine cannot push one last fix after the user asked it not to.
+        """
+        if not self._is_current(generation):
+            return None
+        try:
+            ok = bool(self.transport.send_location(
                 noisy["lat"], noisy["lon"], noisy["altitude"],
                 noisy["accuracy"], noisy["bearing"], noisy["speed"],
-            )
-            if not ok:
-                if not self._reconnect():
-                    self._on_state(
-                        "Mất kết nối thiết bị quá lâu — đã dừng.", "error")
-                    self._running = False
-                    break
-                # Reconnecting took real time; don't let that gap teleport the
-                # dot forward on the next tick.
-                last = time.monotonic()
+            ))
+        except Exception:
+            # A transport that raises rather than returning False is still just
+            # a dropped link as far as playback is concerned.
+            return False
+        if ok:
+            self._last_progress = time.monotonic()
+        return ok
 
+    def _emit_update(self, noisy: dict) -> None:
+        try:
             self._on_update(noisy, self._meta())
-            # Keep a steady send rate: subtract the time already spent this
-            # tick (noise + push + callback) so tunnel latency doesn't stretch
-            # the interval and make the phone's speedometer read low.
-            tick = tick_for(noisy.get("speed", 0.0))
-            time.sleep(max(0.0, tick - (time.monotonic() - now)))
+        except Exception:
+            pass    # a broken UI callback must not end the trip
+
+    def _emit_state(self, text: str, kind: str) -> None:
+        try:
+            self._on_state(text, kind)
+        except Exception:
+            pass
+
+    def _finish(self, generation: int, text: str, kind: str,
+                final: EngineState) -> None:
+        """Land in a terminal state exactly once, then tell the UI."""
+        with self._lock:
+            if self._generation != generation:
+                return                      # a stop already claimed this run
+            self._set_state(final)
+            self._thread = None
+        self._emit_state(text, kind)
 
     def _advance(self, dt: float) -> Optional[dict]:
         with self._lock:
@@ -226,11 +475,35 @@ class SpoofEngine:
         if self._done:
             return None
         poly = self._poly
+        assert poly is not None             # guarded by _advance
 
         # Sitting at a rest stop: hold position, report zero speed. A real
         # traveller stops at the places they went to see.
-        now = time.monotonic()
-        if self._rest_until > now:
+        if self._rest_left > 0.0:
+            self._rest_left = max(0.0, self._rest_left - dt)
+            if self._rest_left == 0.0:
+                self._rest_reason = ""
+            coord, _ = poly.sample(self._traveled)
+            self._current = coord
+            return self._fix(coord, self._heading, 0.0)
+
+        # A long automatic journey alternates driving, short breaks and sleep.
+        # Thresholds are checked before advancing so the resting fix is sent at
+        # the exact last accepted coordinate, never one step farther on.
+        if (self._sleep_every_s > 0 and self._sleep_duration_s > 0
+                and self._drive_since_sleep >= self._sleep_every_s):
+            self._rest_left = self._sleep_duration_s
+            self._rest_reason = "sleep"
+            self._drive_since_sleep = 0.0
+            self._drive_since_break = 0.0
+            coord, _ = poly.sample(self._traveled)
+            self._current = coord
+            return self._fix(coord, self._heading, 0.0)
+        if (self._break_every_s > 0 and self._break_duration_s > 0
+                and self._drive_since_break >= self._break_every_s):
+            self._rest_left = self._break_duration_s
+            self._rest_reason = "break"
+            self._drive_since_break = 0.0
             coord, _ = poly.sample(self._traveled)
             self._current = coord
             return self._fix(coord, self._heading, 0.0)
@@ -246,13 +519,17 @@ class SpoofEngine:
                 if self._traveled < d <= nxt:
                     self._traveled = d
                     self._rest_done.add(d)
-                    self._rest_until = now + self.rest_seconds
+                    self._rest_left = self.rest_seconds
+                    self._rest_reason = "waypoint"
                     coord, heading = poly.sample(d)
                     self._current = coord
                     self._heading = heading
                     return self._fix(coord, heading, 0.0)
 
         self._traveled += step
+        moved_s = max(0.0, dt)
+        self._drive_since_break += moved_s
+        self._drive_since_sleep += moved_s
 
         # Guard on direction so the "reached the end" / "back at the start"
         # checks only fire for the edge we're actually moving toward — at the
@@ -264,6 +541,7 @@ class SpoofEngine:
                 self._direction = -1
             elif self.loop:
                 self._traveled = 0.0
+                self._rest_done = set()     # a new lap earns its stops again
             else:
                 self._traveled = poly.length
                 self._done = True
@@ -271,6 +549,7 @@ class SpoofEngine:
             if self.loop:
                 self._traveled = 0.0
                 self._direction = 1
+                self._rest_done = set()
             else:
                 self._traveled = 0.0
                 self._done = True   # ping-pong (no loop): stop after the return
@@ -295,34 +574,48 @@ class SpoofEngine:
 
     def _fix(self, coord: Coord, heading: float, speed: float) -> dict:
         """One outgoing fix, with the terrain height for wherever we are."""
+        alt = DEFAULT_ALTITUDE
+        # The elevation profile is indexed by distance *along the route*, so it
+        # only means anything in ROUTE mode. Walking freely with the joystick
+        # used to report the height of the route's starting point regardless of
+        # where you had actually wandered to.
         if self.elevation is not None and self._mode == Mode.ROUTE:
-            alt = self.elevation.at(self._traveled)
-        elif self.elevation is not None:
-            alt = self.elevation.at(0.0)
-        else:
-            alt = DEFAULT_ALTITUDE
+            try:
+                alt = self.elevation.at(self._traveled)
+            except Exception:
+                alt = DEFAULT_ALTITUDE
         return {
             "lat": coord[0], "lon": coord[1],
             "bearing": heading, "speed": speed, "altitude": alt,
         }
 
     def _meta(self) -> dict:
-        length = self._poly.length if self._poly else 0.0
-        pct = 0
-        if self._mode == Mode.ROUTE and length > 0:
-            pct = int(max(0.0, min(1.0, self._traveled / length)) * 100)
-        resting = self._rest_until > time.monotonic()
-        remain = 0.0
-        if self._mode == Mode.ROUTE and length > 0 and self.speed_ms * self.multiplier > 0:
-            # Distance still to cover before the route ends. Going forward that
-            # is the run to the far end; on the return leg (ping-pong) it is the
-            # run back down to the start, i.e. what we have already travelled.
-            remaining_m = (length - self._traveled) if self._direction > 0 else self._traveled
-            remain = max(0.0, remaining_m) / (self.speed_ms * self.multiplier)
-        return {"mode": self._mode, "pct": pct, "eta_s": remain, "resting": resting,
-                "traveled_m": self._traveled, "length_m": length}
+        """Progress snapshot for the UI. Taken under the lock: reading
+        `_traveled` against a `_poly` that `set_route` had just replaced could
+        report a percentage above 100."""
+        with self._lock:
+            length = self._poly.length if self._poly else 0.0
+            pct = 0
+            if self._mode == Mode.ROUTE and length > 0:
+                pct = int(max(0.0, min(1.0, self._traveled / length)) * 100)
+            resting = self._rest_left > 0.0
+            speed = self.speed_ms * self.multiplier
+            remain = 0.0
+            if self._mode == Mode.ROUTE and length > 0 and speed > 0:
+                # Distance still to cover before the route ends. Going forward
+                # that is the run to the far end; on the return leg (ping-pong)
+                # it is the run back down to the start, i.e. what we have
+                # already travelled.
+                remaining_m = (length - self._traveled) if self._direction > 0 \
+                    else self._traveled
+                remain = max(0.0, remaining_m) / speed
+            return {"mode": self._mode, "pct": pct, "eta_s": remain,
+                    "resting": resting, "traveled_m": self._traveled,
+                    "length_m": length, "state": self._state.value,
+                    "rest_reason": self._rest_reason,
+                    "rest_left_s": self._rest_left}
 
-    def _reconnect(self) -> bool:
+    def _reconnect(self, generation: int) -> bool:
         """
         Keep trying to re-establish the transport, backing off as we go.
 
@@ -332,36 +625,65 @@ class SpoofEngine:
         so retry for minutes with exponential backoff, and keep the route
         position untouched meanwhile: when the link returns, playback simply
         carries on from where it stopped.
+
+        The budget is measured from the **last fix the device accepted**, not
+        from the start of this call. Measuring per call let a transport whose
+        `connect()` succeeds while its pushes never land — precisely the iOS
+        stall shape, where the tunnel rebuilds but nothing reaches the phone —
+        cycle reconnect → push → fail → reconnect forever, each round handed a
+        fresh half hour. The trip was dead and the app said "running"
+        indefinitely. Anchoring the deadline to real progress makes the budget
+        mean what it says: how long we will go without a fix landing.
         """
+        with self._lock:
+            if self._generation != generation:
+                return False
+            self._set_state(EngineState.RECONNECTING)
+
         delay = RECONNECT_BASE_DELAY
-        deadline = time.monotonic() + RECONNECT_BUDGET
+        anchor = self._last_progress or time.monotonic()
+        budget = self.reconnect_budget_s
+        deadline = None if budget is None or budget <= 0 else anchor + budget
         attempt = 0
-        while time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline:
+            if not self._is_current(generation):
+                return False
             attempt += 1
-            if not self._running:
-                return False
-            left = (deadline - time.monotonic()) / 60.0
-            self._on_state(
+            if deadline is None:
+                detail = "tự nối lại tới khi bấm dừng"
+            else:
+                left = max(0.0, (deadline - time.monotonic()) / 60.0)
+                detail = f"còn kiên nhẫn {left:.0f} phút"
+            self._emit_state(
                 f"Mất kết nối — thử lại lần {attempt} (chờ {delay:.0f}s, "
-                f"còn kiên nhẫn {left:.0f} phút)… tuyến giữ nguyên vị trí.", "warn")
+                f"{detail})… tuyến giữ nguyên vị trí.", "warn")
             try:
-                self.transport.disconnect()
+                # Rebuilding a dead link must not explicitly clear the last
+                # simulated fix. iOS normally keeps that coordinate while the
+                # cable/tunnel is absent, then receives the same fix again as
+                # soon as reconnect succeeds.
+                try:
+                    self.transport.disconnect(clear_location=False)
+                except TypeError:
+                    self.transport.disconnect()
             except Exception:
                 pass
 
-            # Sleep in slices so Stop stays responsive during a long backoff.
-            waited = 0.0
-            while waited < delay and self._running:
-                time.sleep(min(0.25, delay - waited))
-                waited += 0.25
-            if not self._running:
+            # One interruptible wait, so Stop is instant even mid-backoff.
+            self._wake.clear()
+            if not self._sleep(delay, generation):
                 return False
 
             try:
-                if self.transport.connect():
-                    self._on_state(f"Đã kết nối lại (lần {attempt}). Đi tiếp.", "ok")
-                    return True
+                connected = bool(self.transport.connect())
             except Exception:
-                pass
-            delay = min(delay * 1.8, RECONNECT_MAX_DELAY)
+                connected = False
+            if connected:
+                with self._lock:
+                    if self._generation != generation:
+                        return False
+                    self._set_state(EngineState.RUNNING)
+                self._emit_state(f"Đã kết nối lại (lần {attempt}). Đi tiếp.", "ok")
+                return True
+            delay = min(delay * RECONNECT_BACKOFF, RECONNECT_MAX_DELAY)
         return False

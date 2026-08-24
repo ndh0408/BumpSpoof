@@ -38,12 +38,31 @@ class MapPanel:
     # ── waypoints ────────────────────────────────────────────────────────────
 
     def add_waypoints_bulk(self, waypoints):
-        """Place markers for a whole route, thinning them if there are many."""
+        """
+        Replace the markers with a fresh set for `waypoints`, thinned if many.
+
+        This *replaces* rather than appends. Every caller passes the complete
+        waypoint list, so appending left the previous run's pins on the canvas
+        underneath the new ones: pasting coordinates twice drew two overlapping
+        sets, and each stale marker kept its canvas items alive for the life of
+        the window.
+        """
+        self._clear_markers()
         n = len(waypoints)
+        if n == 0:
+            return
         step = 1 if n <= MAX_NUMBERED_MARKERS else n // MAX_NUMBERED_MARKERS + 1
         for i, (lat, lon) in enumerate(waypoints, start=1):
             if i == 1 or i == n or (i - 1) % step == 0:
                 self.add_waypoint(lat, lon, i)
+
+    def _clear_markers(self):
+        for m in self._wp_markers:
+            try:
+                m.delete()
+            except Exception:
+                pass
+        self._wp_markers.clear()
 
     def add_waypoint(self, lat, lon, index: int):
         m = self.view.set_marker(
@@ -80,12 +99,7 @@ class MapPanel:
             self._route_path = self.view.set_path(list(pts), color="#ffb74d", width=4)
 
     def clear_waypoints(self):
-        for m in self._wp_markers:
-            try:
-                m.delete()
-            except Exception:
-                pass
-        self._wp_markers.clear()
+        self._clear_markers()
         for attr in ("_path", "_route_path"):
             obj = getattr(self, attr)
             if obj:

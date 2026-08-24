@@ -22,8 +22,20 @@ import requests
 import tkintermapview
 from PIL import Image, ImageTk
 
+from . import __version__
+from .logging_setup import get_logger
+
+log = get_logger("tiles")
+
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".bumpspoof", "tiles")
-USER_AGENT = "BumpSpoof/2.0 (personal GPS simulator; contact: local user)"
+# Read the version rather than repeating it: a hardcoded "BumpSpoof/2.0" here
+# is a third place to remember on every release, and the one nobody remembers.
+USER_AGENT = f"BumpSpoof/{__version__} (personal GPS simulator; contact: local user)"
+
+#: Cap the on-disk tile cache. Without a limit it grows for the life of the
+#: install — panning around the country at high zoom is tens of thousands of
+#: PNGs — and nothing ever removes them.
+MAX_CACHE_MB = 512.0
 
 _session: Optional[requests.Session] = None
 _session_lock = threading.Lock()
@@ -51,9 +63,21 @@ def _cache_path(server: str, zoom: int, x: int, y: int) -> str:
     return os.path.join(CACHE_DIR, host, str(zoom), str(x), f"{y}.png")
 
 
+def _cache_key(zoom: int, x: int, y: int) -> str:
+    """
+    A key that cannot collide.
+
+    Plain concatenation does: zoom=1, x=23, y=4 and zoom=12, x=3, y=4 both
+    render as "1234", so one tile is served in the other's place — a patch of
+    the map from a different zoom level, which reads as a rendering glitch
+    rather than a cache bug.
+    """
+    return f"{zoom}/{x}/{y}"
+
+
 class CachedMapView(tkintermapview.TkinterMapView):
     def request_image(self, zoom: int, x: int, y: int, db_cursor=None):
-        key = f"{zoom}{x}{y}"
+        key = _cache_key(zoom, x, y)
         cached = self.tile_image_cache.get(key)
         if cached is not None:
             return cached
@@ -84,14 +108,32 @@ class CachedMapView(tkintermapview.TkinterMapView):
         except Exception:
             return self.empty_tile_image
 
+        tmp = path + ".part"
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + ".part"
             with open(tmp, "wb") as f:
                 f.write(body)
             os.replace(tmp, path)        # atomic: readers never see a half file
         except Exception:
-            pass
+            # The tile itself is fine — it is already in `body` and gets shown
+            # below — so a cache miss must never fail the render. But swallowing
+            # this silently is how a full disk, a read-only profile directory or
+            # a locked file turns into "the map is slow and eats bandwidth
+            # forever" with nothing anywhere to say why: every tile is
+            # re-downloaded on every pan, every run. One warning per failure is
+            # noisy in that state, and that noise is the point — it is the only
+            # signal the cache has stopped working. Matches route_cache.save().
+            log.warning("Không lưu được ảnh bản đồ vào cache: %s", path, exc_info=True)
+            try:
+                os.remove(tmp)           # a half-written .part is dead weight
+            except Exception:
+                # Deliberately as broad as the handler it lives in. Whatever
+                # made the write fail can make the cleanup fail the same way
+                # (an unusable `path` produces the same exception twice, and
+                # not always an OSError — `os.remove` raises ValueError on a
+                # malformed path). An exception thrown *out of* an except block
+                # is not a tidier failure, it is a crashed tile render.
+                pass
 
         try:
             import io as _io
@@ -106,12 +148,41 @@ class CachedMapView(tkintermapview.TkinterMapView):
             return self.empty_tile_image
 
 
-def cache_size_mb() -> float:
-    total = 0
+def _tile_files():
     for root, _dirs, files in os.walk(CACHE_DIR):
         for name in files:
+            path = os.path.join(root, name)
             try:
-                total += os.path.getsize(os.path.join(root, name))
+                stat = os.stat(path)
             except OSError:
-                pass
-    return total / (1024 * 1024)
+                continue
+            yield path, stat.st_size, stat.st_atime
+
+
+def cache_size_mb() -> float:
+    return sum(size for _p, size, _a in _tile_files()) / (1024 * 1024)
+
+
+def prune_cache(limit_mb: float = MAX_CACHE_MB) -> int:
+    """
+    Delete least-recently-used tiles until the cache fits. Returns how many.
+
+    Called once at startup rather than per tile: walking the tree on every
+    fetch would cost more than the download it is meant to save.
+    """
+    entries = sorted(_tile_files(), key=lambda e: e[2])   # oldest access first
+    total = sum(size for _p, size, _a in entries)
+    limit = limit_mb * 1024 * 1024
+    removed = 0
+    for path, size, _atime in entries:
+        if total <= limit:
+            break
+        try:
+            os.remove(path)
+        except OSError:
+            continue
+        total -= size
+        removed += 1
+    if removed:
+        log.info("Đã dọn %d ảnh bản đồ cũ (cache > %.0f MB)", removed, limit_mb)
+    return removed

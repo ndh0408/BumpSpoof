@@ -8,9 +8,14 @@
 #   py -3.13 -m pip install -r requirements.txt
 #   py -3.13 main.py
 
-customtkinter>=5.2.2
-tkintermapview>=1.29
-requests>=2.31.0
+# Bounds are kept in sync with [project.dependencies] in pyproject.toml.
+# Every pin is capped at the next major on purpose: customtkinter shipped a 6.0
+# while this file said only ">=5.2.2", so a fresh install silently jumped a major
+# behind our backs. Raise a cap deliberately, after testing the new major.
+customtkinter>=5.2.2,<7
+tkintermapview>=1.29,<2
+requests>=2.31.0,<3
 
-# iOS. iOS 17+ location needs pymobiledevice3 >= 10.
-pymobiledevice3>=10.1.0
+# iOS. iOS 17+ location needs pymobiledevice3 >= 10; majors track Apple protocol
+# rewrites, so 11.x is assumed breaking until proven otherwise.
+pymobiledevice3>=10.1.0,<11

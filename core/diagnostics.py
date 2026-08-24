@@ -40,19 +40,57 @@ def _python() -> Check:
     return Check("Python", FAIL, f"{ver} — quá cũ, cần 3.12+ (khuyến nghị 3.13)")
 
 
-def _module(mod: str, label: str, hard: bool = True) -> Check:
+def _module(mod: str, label: str, hard: bool = True, pip_name: str = "") -> Check:
+    # pip_name: khi tên gói pip khác tên module (pywebview cài ra module
+    # `webview`) — vừa để câu gợi ý cài đúng, vừa để tra được version.
+    pip = pip_name or mod.replace("_", "-")
     try:
         m = __import__(mod)
     except Exception as e:
         return Check(label, FAIL if hard else WARN,
-                     f"chưa cài ({type(e).__name__}) — pip install {mod}")
+                     f"chưa cài ({type(e).__name__}) — pip install {pip}")
     ver = ""
     try:
         from importlib.metadata import version
-        ver = version(mod.replace("_", "-"))
+        ver = version(pip)
     except Exception:
         ver = getattr(m, "__version__", "")
     return _ok(label, ver or "đã cài")
+
+
+def _webview2_runtime() -> Check:
+    """WebView2 Evergreen runtime — giao diện web không mở được cửa sổ nếu thiếu.
+
+    Đọc Registry thay vì import webview rồi thử mở cửa sổ: doctor phải chạy
+    headless được, và ba vị trí dưới đây là nơi Microsoft ghi phiên bản
+    Evergreen (per-machine 64-bit, per-machine 32-bit, per-user).
+    """
+    label = "WebView2 Runtime"
+    if sys.platform != "win32":
+        return Check(label, WARN, "chỉ kiểm được trên Windows")
+    import winreg
+
+    guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    locations = (
+        (winreg.HKEY_LOCAL_MACHINE,
+         rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{guid}"),
+        (winreg.HKEY_LOCAL_MACHINE,
+         rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{guid}"),
+        (winreg.HKEY_CURRENT_USER,
+         rf"Software\Microsoft\EdgeUpdate\Clients\{guid}"),
+    )
+    for hive, path in locations:
+        try:
+            with winreg.OpenKey(hive, path) as key:
+                version = winreg.QueryValueEx(key, "pv")[0]
+        except OSError:
+            continue
+        # "0.0.0.0" là dấu vết gỡ cài đặt, không phải bản chạy được.
+        if version and version != "0.0.0.0":
+            return _ok(label, version)
+    return Check(label, FAIL,
+                 "chưa cài — giao diện web không mở được. Cài từ "
+                 "https://developer.microsoft.com/microsoft-edge/webview2/")
 
 
 def _wifi_capability() -> Check:
@@ -104,7 +142,13 @@ def run_diagnostics(check_network: bool = True, timeout: float = 4.0) -> List[Ch
     checks = [
         _python(),
         _module("pymobiledevice3", "pymobiledevice3 (iOS)"),
-        _module("customtkinter", "customtkinter (UI)"),
+        # Giao diện mặc định là web: pywebview + WebView2 là bắt buộc.
+        _module("webview", "pywebview (giao diện web)", pip_name="pywebview"),
+        _webview2_runtime(),
+        # UI Tk cũ chỉ còn sau cờ --tk → thiếu là WARN, không phải FAIL.
+        # tkintermapview/PIL thì vẫn bắt buộc: tile_server → core.tiles import
+        # cả hai ở module scope, bản web thiếu chúng là chết theo.
+        _module("customtkinter", "customtkinter (UI cũ --tk)", hard=False),
         _module("tkintermapview", "tkintermapview (bản đồ)"),
         _module("PIL", "Pillow (ảnh bản đồ)"),
         _module("requests", "requests (mạng)"),

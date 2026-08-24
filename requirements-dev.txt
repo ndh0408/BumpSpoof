@@ -1,6 +1,22 @@
 # Development / test dependencies (runtime deps are in requirements.txt).
 #   py -3.13 -m pip install -r requirements.txt -r requirements-dev.txt
+#
+# Kept in sync with [project.optional-dependencies] dev in pyproject.toml
+# (`pip install -e ".[dev]"` installs the same set).
 -r requirements.txt
 
-pytest>=8.0
-ruff>=0.6
+pytest>=8.0,<10
+pytest-cov>=5.0,<8
+pytest-timeout>=2.3,<3
+ruff>=0.6,<1
+mypy>=1.11,<3
+hypothesis>=6.100,<7
+
+# Optional at runtime: core/routefile.py prefers defusedxml for GPX/KML parsing and
+# falls back to a hardened stdlib path without it. Installed here so the test suite
+# exercises the preferred path rather than only the fallback.
+defusedxml>=0.7,<1
+
+# Dependency CVE scan. Run manually or via the workflow_dispatch job in CI —
+# deliberately not on every PR, so a fresh advisory cannot turn unrelated PRs red.
+pip-audit>=2.7,<3

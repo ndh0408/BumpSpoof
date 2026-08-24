@@ -47,3 +47,45 @@ def test_send_location_false_when_not_running():
     t = ios.IOSTransport()
     # Never connected: no loop/queue, must report the link as not carrying.
     assert t.send_location(10.0, 106.0) is False
+
+
+def test_disconnect_can_preserve_the_last_simulated_fix():
+    t = ios.IOSTransport()
+    t.disconnect(clear_location=False)
+    assert t._clear_on_teardown is False
+
+
+def test_teardown_does_not_clear_when_reconnecting():
+    class Sim:
+        def __init__(self):
+            self.clears = 0
+        async def clear(self):
+            self.clears += 1
+
+    t = ios.IOSTransport()
+    sim = Sim()
+    t._sim = sim
+    t._clear_on_teardown = False
+    asyncio.run(t._teardown())
+    assert sim.clears == 0
+
+
+def test_teardown_clears_on_an_explicit_stop():
+    class Sim:
+        def __init__(self):
+            self.clears = 0
+        async def clear(self):
+            self.clears += 1
+
+    t = ios.IOSTransport()
+    sim = Sim()
+    t._sim = sim
+    t._clear_on_teardown = True
+    asyncio.run(t._teardown())
+    assert sim.clears == 1
+
+
+def test_no_device_error_explains_wifi_recovery_without_usb():
+    text = ios._friendly_error(ios.NoDeviceConnectedError())
+    assert "Mở khóa iPhone" in text
+    assert "không cần cắm USB" in text

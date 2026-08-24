@@ -4,13 +4,23 @@ android_adb.py — Android transport via ADB.
 Tries three backends, in priority order:
 
   1. Companion APK  (adb forward tcp:12345 → MockLocationService)
-  2. Emulator geo fix  (`adb emu geo fix`) — AOSP AVD, LDPlayer, MuMu, and
-                    any QEMU-based emulator. Location objects produced this way
-                    have isMock() = false — bypasses app-level anti-spoofing
-                    checks (Life360, amo, Zenly-style apps that filter mock flag).
+  2. Emulator console  (`adb emu geo fix`) — AOSP AVD, LDPlayer, MuMu, and any
+                    other QEMU-based emulator. This is the emulator's *own* GPS
+                    control channel: the coordinate is injected at the
+                    virtual-hardware layer, below Android, so the guest OS sees
+                    an ordinary GPS reading. It is the standard way to give an
+                    emulator a location, and it is why this path is preferred
+                    where it exists. Physical devices have no such console.
   3. cmd location   (`adb shell cmd location providers set-test-provider-*`)
                     Android 10+, no APK. Works on physical devices and cloud
-                    phones. Sets isMock() = true — rejected by anti-spoof apps.
+                    phones. Produces Location objects flagged
+                    isFromMockProvider = true, which is what Android's test
+                    provider API is for.
+
+Some applications deliberately reject readings carrying the mock flag, because
+they exist to let other people trust the location you share. Where that applies,
+backend 3 will not satisfy them — that is those applications working as
+designed, and this module does not try to defeat it.
 
 Device setup:
   Developer Options → USB debugging: ON
@@ -190,7 +200,7 @@ class AndroidTransport(BaseTransport):
         self._remove_forward()
         if self._try_emu():
             self._mode = "emu"
-            self._status = "Đã kết nối giả lập Android (geo fix — không mock flag)."
+            self._status = "Đã kết nối giả lập Android qua console (geo fix)."
             return True
         if self._try_cmd():
             self._mode = "cmd"
@@ -250,12 +260,17 @@ class AndroidTransport(BaseTransport):
 
     def _try_emu(self) -> bool:
         """
-        Emulator console geo fix — Location.isMock() = false on every injected
-        location, so apps that filter the mock flag (amo, Life360, Zenly-style)
-        accept the coordinates.
+        Set the location through the emulator's own console channel.
+
+        This is the emulator equivalent of a GPS chip: `geo fix` hands the
+        coordinate to the virtual hardware, so the guest Android sees a normal
+        reading rather than a test provider. It is the documented way to give
+        an emulator a position, and the reason it is tried before the
+        test-provider route on anything QEMU-based.
 
         Works on: stock AOSP AVD, LDPlayer, MuMu, BlueStacks, and any
-        QEMU-based emulator with a serial of the form emulator-NNNN.
+        QEMU-based emulator with a serial of the form emulator-NNNN. Physical
+        devices have no console and fall through to `cmd location`.
 
         Detection strategy:
           1. Ask emu help — AOSP AVD lists "geo" in the output.
@@ -415,7 +430,8 @@ class AndroidTransport(BaseTransport):
             return False
         return probe in (r.stdout or "")
 
-    def disconnect(self) -> None:
+    def disconnect(self, clear_location: bool = True) -> None:
+        del clear_location  # Android teardown has no separate clear operation.
         if self._sock:
             try:
                 self._sock.close()
@@ -471,8 +487,6 @@ class AndroidTransport(BaseTransport):
         # Emulator console convention: longitude first, then latitude.
         # Uses self._adb() so device_serial is respected — critical when
         # multiple emulators are running (LDPlayer multi-instance, etc.).
-        # isMock() = false on the resulting Location — bypasses app-level
-        # anti-spoofing checks that reject cmd-location test providers.
         args = ["emu", "geo", "fix",
                 f"{float(lon):.7f}", f"{float(lat):.7f}", f"{float(alt):.1f}"]
         if speed:

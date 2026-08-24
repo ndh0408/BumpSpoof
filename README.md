@@ -70,19 +70,33 @@ quyền Administrator**.
 
 Máy tính cần `adb` trong PATH. Bật **USB debugging**. App thử lần lượt:
 
-1. **Companion APK** — build từ [`android_companion/`](android_companion/),
+1. **Companion APK** — nguồn ở [`android_companion/`](android_companion/), rồi
    `Developer Options → Chọn app mock location → BumpSpoof Companion`.
-2. **Giả lập AOSP** — `adb emu geo fix` (AVD stock của Android Studio).
-3. **`cmd location`** — Android 10+, **không cần APK**. Đây là đường dùng cho
-   giả lập kiểu cloud-phone / LDPlayer / MuMu (serial `emulator-5554` nhưng
-   không phải AVD QEMU). App tự cấp `mock_location` cho adb shell.
+
+   > ⚠️ Thư mục này hiện **chỉ có mã nguồn tham khảo** (`AndroidManifest.xml`,
+   > `MainActivity.kt`, `MockLocationService.kt`). Chưa có `build.gradle`,
+   > gradle wrapper hay `res/`, nên **chưa build thành APK được**. Xem
+   > [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). Hai đường dưới không cần APK.
+
+2. **Console giả lập** — `adb emu geo fix`. Dùng cho **mọi giả lập nền QEMU**:
+   AVD của Android Studio, LDPlayer, MuMu, BlueStacks. Đặt vị trí ở tầng giả
+   lập nên hệ điều hành khách coi đó là GPS bình thường.
+   **Không dùng được trên máy Android thật** — máy thật không có console này.
+3. **`cmd location`** — Android 10+, **không cần APK**, chạy được trên **máy
+   thật** và cloud-phone. App tự cấp `mock_location` cho adb shell. Vị trí tạo
+   ra mang cờ `isFromMockProvider = true`.
 
 Giả lập không chạy được companion thì không sao — chọn **Android**, bấm
 **↻ Làm mới thiết bị**, thấy serial rồi **▶ Chạy**.
 
-**LDPlayer** đã kiểm chứng: LDPlayer 9 / Android 14, ADB ở `127.0.0.1:5555`
-(cũng hiện là `emulator-5554`), dùng nhánh `cmd location`, 15/15 gói tới nơi,
-cả ba provider `gps` / `network` / `fused` đều đổi.
+**LDPlayer:** LDPlayer 9 / Android 14, ADB ở `127.0.0.1:5555` (cũng hiện là
+`emulator-5554` — app tự gộp còn một dòng). Đã đo thật: 15/15 gói tới nơi, cả
+ba provider `gps` / `network` / `fused` đều đổi, Google Maps hiện đúng chấm.
+
+> **Số đo đó thu được trên nhánh `cmd location`.** Code hiện tại (từ commit
+> `8aaa9c8`) định tuyến LDPlayer/MuMu sang nhánh `emu geo fix` trước, nên
+> **nhánh đang chạy thật chưa được đo lại**. Xem
+> [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md) §3.
 
 > App bắt buộc phải thấy gói `co.bumpspoof.companion` mới chọn đường companion.
 > Lý do: `adb forward` mở cổng ở máy tính **bất kể** phía điện thoại có ai nghe
@@ -190,17 +204,22 @@ ghi lại. App thay bằng một `Session` có pool cộng đệm PNG trên đĩ
 
 ```
 main.py                 # điểm chạy
-test_on_dinh.py         # đo độ ổn định kết nối (rớt / tự phục hồi)
+tools/stability_probe.py         # đo độ ổn định kết nối (rớt / tự phục hồi)
 core/
+  models.py             # từ vựng chung: Coordinate, EngineState + bảng chuyển trạng thái
+  errors.py             # cây exception; mỗi lỗi kèm câu giải thích cho người dùng
   geo.py                # toán GPS + rút gọn đường (Douglas-Peucker)
   route.py              # Polyline + bám đường từng chặng + nhận diện chặng biển
   route_cache.py        # đệm tuyến đã định (~/.bumpspoof/routes)
+  routefile.py          # nhập/xuất GPX/KML/CSV, chặn XML-bomb, cap kích thước
   elevation.py          # độ cao địa hình dọc tuyến
   noise.py              # nhiễu GPS tự nhiên
   places.py             # 320 địa điểm VN + lọc theo vùng + geocoding
   tours.py              # 12 tuyến dựng sẵn, sinh từ 320 địa điểm
   storage.py            # tour / yêu thích / thiết bị đã nhớ
   tiles.py              # đệm ảnh bản đồ + tái dùng kết nối
+  diagnostics.py        # tự kiểm "doctor": Python/deps/adb/mạng → PASS/WARN/FAIL
+  logging_setup.py      # log ra file xoay vòng, che UDID/PSK trước khi ghi
   engine.py             # phát tuyến, nghỉ chân, độ cao, tự nối lại
   transport/
     base.py             # giao diện chung cho mọi transport
@@ -209,6 +228,7 @@ core/
     ios_wifi.py         # dò iPhone trên LAN (mDNS + quét TCP)
 ui/
   app.py                # cửa sổ chính
+  dispatcher.py         # cầu nối luồng nền → luồng Tk (hàng đợi + gộp cập nhật)
   control_panel.py      # cột điều khiển
   map_panel.py          # bản đồ + marker
   joystick.py, theme.py
@@ -248,18 +268,22 @@ legacy/                 # bản một-file cũ (tham khảo)
 | **Đã kết nối nhưng app KHÔNG có vị trí** | Một số giả lập (LDPlayer) có `adb shell` nhận lệnh qua stdin mà **không thực thi** → app tưởng đã gửi nhưng vị trí không đổi. App nay **tự dò**: nếu shell không "ăn", nó chuyển sang gửi từng gói một (one-shot) chắc chắn hơn, và tự **bật location + cấp quyền mock cho adb**. Nếu vẫn không: vào *Tùy chọn nhà phát triển → Chọn ứng dụng vị trí giả* và chọn một app (hoặc dùng companion APK). **Không cần root.** |
 | Thấy LDPlayer 2 lần (`emulator-5554` và `127.0.0.1:5555`) | Cùng một máy — app tự gộp còn 1 dòng. |
 | Google Maps nhảy, Snapchat không | Snapchat hay cache / từ chối cờ mock. Đóng hẳn app (không vuốt), mở lại. |
-| `adb emu` báo refused port 5554 | Không phải AVD QEMU — bình thường. App dùng `cmd location`. |
+| `adb emu` báo refused port 5554 | Không có console giả lập — bình thường trên máy thật và cloud-phone. App tự rơi xuống `cmd location`. |
+| App chia sẻ vị trí (Zenly/Life360…) không nhận vị trí giả | Đúng như thiết kế của app đó: chúng lọc cờ `isFromMockProvider`. BumpSpoof không tìm cách vượt qua kiểm tra này — xem [CONTRIBUTING.md](CONTRIBUTING.md). |
 
-> **Đã kiểm chứng thật trên LDPlayer 9 / Android 14 (Honor OXF-AN00):** kết nối bằng
-> `cmd location`, vị trí giả cập nhật liên tục theo tuyến, và **Google Maps (dùng
-> Google Play Services) hiện đúng chấm xanh** ở vị trí giả — không cần root, không cần APK.
+> **Đã đo trên LDPlayer 9 / Android 14** (chuỗi model do giả lập báo là
+> `Honor OXF-AN00` — đây là giả lập chạy trên PC, không phải máy Honor thật):
+> kết nối bằng `cmd location`, vị trí giả cập nhật liên tục theo tuyến, và
+> **Google Maps hiện đúng chấm xanh** — không cần root, không cần APK.
+> Mức kiểm chứng: **hardware-tested** trên nhánh `cmd location`; nhánh
+> `emu geo fix` hiện được ưu tiên thì **chưa đo lại**.
 
 ### Chạy giữa chừng
 
 | Hiện tượng | Cách xử lý |
 |---|---|
 | Rớt kết nối giữa chuyến | App tự thử lại trong **30 phút** (giãn cách 2→60 giây), **giữ nguyên vị trí trên tuyến** nên nối lại là đi tiếp đúng chỗ (xem §8). |
-| iPhone đứng im giữa chuyến | Chạy `py -3.13 test_on_dinh.py 150` để xem có rớt thật không. |
+| iPhone đứng im giữa chuyến | Chạy `py -3.13 tools/stability_probe.py 150` để xem có rớt thật không. |
 | Khoá màn hình khi dùng **WiFi** | **Không chạy được** — xem §8. Dùng USB, hoặc đặt `Cài đặt → Màn hình & Độ sáng → Tự động khoá → Không bao giờ`. |
 | Khoá màn hình khi dùng **USB** | Chạy bình thường. Đo 150 giây: 300/300 gói tới máy, 0 rớt. Đây là cách để treo qua đêm. |
 | Chấm nhảy cóc trên iPhone | Tốc độ quá cao. Giữ dưới 200 km/h. |
@@ -270,7 +294,9 @@ legacy/                 # bản một-file cũ (tham khảo)
 
 ## 8. Khoá màn hình / treo qua đêm
 
-Đo thật, không suy đoán. Cùng một bài test 150 giây, chỉ khác đường kết nối:
+**Mức kiểm chứng: `hardware-tested`.** Đo trên iPhone cá nhân của chủ repo
+bằng `py -3.13 tools/stability_probe.py 150`, cùng một bài 150 giây, chỉ khác
+đường kết nối:
 
 | | WiFi | USB |
 |---|---|---|
@@ -279,6 +305,14 @@ legacy/                 # bản một-file cũ (tham khảo)
 | Số lần rớt | 1, không tự phục hồi | 0 |
 
 **Kết luận: treo qua đêm thì dùng USB.** Cắm sạc + cáp, khoá màn hình, chạy tuyến.
+
+> ⚠️ **Số đo này có trước bản vá IOS-001** (một `except` lồng tuple làm chết
+> đường tự dựng lại kênh DVT). Con số "0 lần rớt" trên USB vì thế **chưa từng
+> chạm vào đường phục hồi** — không có cú rớt nào để nó lộ ra. Nên đo lại trên
+> bản hiện tại; xem [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md) §5.
+>
+> Các phiên bản iOS khác chưa được đo. Bảng ma trận đầy đủ (cái gì đã thử, cái
+> gì chưa) nằm ở HARDWARE_TEST_PLAN §2 — đừng suy ra "hỗ trợ iOS 17" từ mục này.
 
 ### Vì sao WiFi chết mà USB không
 
@@ -299,7 +333,7 @@ vì vậy khoá màn hình không đụng tới.
 ### Cách tự kiểm chứng
 
 ```powershell
-py -3.13 test_on_dinh.py 150 --usb
+py -3.13 tools/stability_probe.py 150 --usb
 ```
 
 Nối xong nó đếm ngược 5 giây — khoá màn hình lúc đó. Con số cần xem là
@@ -329,7 +363,7 @@ không bật lại vị trí thật.
 
 ```powershell
 py -3.13 -m pip install -r requirements.txt -r requirements-dev.txt
-py -3.13 -m pytest          # ~165 test, không cần thiết bị hay mạng
+py -3.13 -m pytest          # không cần thiết bị hay mạng
 py -3.13 -m ruff check core ui main.py
 ```
 
@@ -339,13 +373,13 @@ hỏng), độ cao (mock mạng), nhiễu GPS, 320 địa điểm, 12 tuyến d�
 engine (lặp / đi-về / nghỉ chân / ETA / tự nối lại), transport Android (mock adb),
 nhập/xuất GPX/KML/CSV (kể cả chống XML-bomb), che secret trong log, chẩn đoán, và
 logic UI. Các đường **cần phần cứng thật** — iPhone qua USB/WiFi, tunnel iOS 17+,
-máy Android thật — không tự động hoá được ở đây; dùng `test_on_dinh.py` để đo trực
+máy Android thật — không tự động hoá được ở đây; dùng `tools/stability_probe.py` để đo trực
 tiếp khi có máy.
 
 **Đóng gói .exe / installer:** xem [`packaging/BUILD.md`](packaging/BUILD.md)
 (PyInstaller → thư mục chạy không cần Python, rồi Inno Setup → `BumpSpoof-Setup.exe`).
 
-`test_on_dinh.py` đo độ ổn định kết nối thật (rớt / tự phục hồi) — cần iPhone.
+`tools/stability_probe.py` đo độ ổn định kết nối thật (rớt / tự phục hồi) — cần iPhone.
 
 ## 11. Quyền riêng tư
 

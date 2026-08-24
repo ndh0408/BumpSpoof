@@ -1,30 +1,103 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "bumpspoof"
-version = "2.0.0"
+# Single source of truth is core/__init__.py:__version__ — see [tool.setuptools.dynamic].
+dynamic = ["version"]
 description = "Desktop GPS location simulator for iOS and Android (Vietnamese UI)"
 readme = "README.md"
 requires-python = ">=3.12"
+# Upper bounds are pinned at the next major: these are GUI/protocol libraries whose
+# majors do break us (customtkinter 6 already shipped while the floor said 5.2.2, and
+# pymobiledevice3 majors track Apple protocol rewrites). Raise a bound deliberately
+# after testing, don't let a major land silently.
 dependencies = [
-    "customtkinter>=5.2.2",
-    "tkintermapview>=1.29",
-    "requests>=2.31.0",
-    "pymobiledevice3>=10.1.0",
+    "customtkinter>=5.2.2,<7",
+    "tkintermapview>=1.29,<2",
+    "requests>=2.31.0,<3",
+    "pymobiledevice3>=10.1.0,<11",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = [
+    "pytest>=8.0,<10",
+    "pytest-cov>=5.0,<8",
+    "pytest-timeout>=2.3,<3",
+    "ruff>=0.6,<1",
+    "mypy>=1.11,<3",
+    "hypothesis>=6.100,<7",
+    # Optional at runtime: core/routefile.py prefers it for XML parsing and falls
+    # back to a hardened stdlib path, but tests want the preferred path exercised.
+    "defusedxml>=0.7,<1",
+    "pip-audit>=2.7,<3",
+]
 
 [project.scripts]
 bumpspoof = "main:main"
 
+[tool.setuptools]
+# Explicit, because flat-layout auto-discovery finds legacy/, packaging/ and
+# android_companion/ too and refuses to guess ("Multiple top-level packages
+# discovered in a flat-layout"). Those three are not part of the installed app.
+packages = ["core", "core.transport", "ui"]
+py-modules = ["main"]
+
+[tool.setuptools.dynamic]
+version = { attr = "core.__version__" }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
-filterwarnings = [
-    # customtkinter/tkintermapview daemon threads can touch Tk during teardown
-    # of the live-window smoke tests as the window is destroyed; harmless.
-    "ignore::pytest.PytestUnhandledThreadExceptionWarning",
+# NOTE: deliberately no "-q" here. addopts is prepended to the CLI, so `pytest -q`
+# used to become `-qq`, which hides the "N passed" summary line — CI logs then
+# proved nothing. Verbosity is the caller's choice.
+addopts = "--strict-markers"
+# pytest-timeout: nothing in this suite legitimately runs 2 minutes. A hung
+# transport/engine thread should fail the job, not stall the runner.
+timeout = 120
+markers = [
+    "unit: pure-logic test, no I/O, no Tk, no network",
+    "integration: touches the filesystem, subprocesses or a real transport",
+    "ui: needs a live Tk display (skips itself when none is available)",
 ]
+# NOTE: PytestUnhandledThreadExceptionWarning is NOT ignored globally — that hid
+# real crashes in background engine/transport threads. It is scoped to the live-window
+# smoke tests via a module-level mark in tests/test_ui_smoke.py.
+
+[tool.mypy]
+files = ["core"]
+python_version = "3.12"
+# customtkinter / tkintermapview / pymobiledevice3 ship no usable stubs.
+ignore_missing_imports = true
+warn_unused_configs = true
+
+# --- Baseline debt, not a blanket amnesty -------------------------------------
+# Each override below disables ONLY the error codes that module fails on today, so
+# a newly introduced error of any other class still breaks the build. Shrink these
+# lists as the underlying code is fixed; never add a code here to dodge a new bug.
+
+[[tool.mypy.overrides]]
+# 8 errors from the `try: from pymobiledevice3 import X / except ImportError: X = None`
+# optional-dependency pattern (mypy sees a type being reassigned to None), plus the
+# `Queue | None` worker handles that are guaranteed non-None once the thread starts.
+module = "core.transport.ios"
+disable_error_code = ["assignment", "misc", "no-redef", "union-attr"]
+
+[[tool.mypy.overrides]]
+# 4 x `socket | None` accesses guarded by connect() having succeeded.
+module = "core.transport.android_adb"
+disable_error_code = ["union-attr"]
+
+[[tool.mypy.overrides]]
+# 3 x tuple[float, ...] vs tuple[float, float] from unpacked polyline points.
+module = "core.engine"
+disable_error_code = ["assignment", "misc"]
+
+[[tool.mypy.overrides]]
+# 1 x requests' very strict params= signature vs a dict[str, object] query.
+module = "core.places"
+disable_error_code = ["arg-type"]
 
 [tool.ruff]
 line-length = 100

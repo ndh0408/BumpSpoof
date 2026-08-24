@@ -1,7 +1,12 @@
 """
-test_on_dinh.py — đo độ ổn định của kết nối giả lập vị trí.
+stability_probe.py — đo độ ổn định của kết nối giả lập vị trí.
 
-Chạy:  py -3.13 test_on_dinh.py [số_giây] [--usb]
+Đây KHÔNG phải test pytest: nó cần iPhone thật cắm vào và cần người thao tác
+(khoá màn hình, tắt WiFi). Trước đây file này tên `test_on_dinh.py` và nằm ở
+gốc repo — bất kỳ ai chạy `pytest` với rootdir khác sẽ import nó, kéo theo cả
+`core.transport.ios`. Đổi tên và chuyển vào `tools/` để không còn cái bẫy đó.
+
+Chạy:  py -3.13 tools/stability_probe.py [số_giây] [--usb]
 
   --usb  ép dùng cáp thay vì WiFi (WiFi là mặc định nếu đã nhớ địa chỉ)
 
@@ -14,8 +19,12 @@ Trong lúc chạy, hãy thử: khoá màn hình, tắt mở WiFi, đi ra xa rout
 Kết thúc, vị trí thật được khôi phục.
 """
 
+import os
 import sys
 import time
+
+# Chạy được từ bất kỳ thư mục nào: thêm gốc repo vào sys.path.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.storage as st
 from core.transport.ios import IOSTransport

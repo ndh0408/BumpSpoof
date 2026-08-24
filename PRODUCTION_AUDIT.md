@@ -2,6 +2,20 @@
 
 **Ngày:** 2026-08-20 · **Phiên bản:** 2.0.0 · **Người thực hiện:** audit tự động (đọc → chạy → test → sửa → test lại)
 
+> ⚠️ **ẢNH CHỤP CỦA MỘT PHIÊN CŨ — ĐÃ BỊ THAY THẾ** *(ghi chú thêm 2026-08-20)*
+>
+> Tài liệu này ghi lại tình trạng repo tại thời điểm audit đầu tiên. Nó **không**
+> được cập nhật theo code sau đó. Bản đánh giá còn hiệu lực là
+> [`AUDIT_REPORT.md`](AUDIT_REPORT.md); khi hai file mâu thuẫn, `AUDIT_REPORT.md`
+> đúng.
+>
+> Mọi con số "N test" trong file này đều đã cũ (bản thân file từng ghi hai con số
+> khác nhau ở bốn chỗ) và nay đã được thay bằng cách tự đếm. Muốn biết số thật:
+>
+> ```
+> py -3.13 -m pytest tests/ --collect-only -q | tail -1
+> ```
+
 ---
 
 ## Executive Summary
@@ -9,7 +23,8 @@
 BumpSpoof là một desktop app Python (Tkinter/CustomTkinter) giả lập GPS cho iOS và
 Android, UI tiếng Việt, kèm 320 địa điểm Việt Nam và 12 tuyến dựng sẵn. Kiến trúc
 sạch, tách lớp tốt (UI → engine → transport), và phần lõi không-phần-cứng nay đã
-được **kiểm chứng bằng 142 test tự động** chạy xanh trên cả Python 3.12 và 3.13.
+được **kiểm chứng bằng bộ test tự động** chạy xanh trên cả Python 3.12 và 3.13
+(số test hiện tại: chạy `py -3.13 -m pytest tests/ --collect-only -q | tail -1`).
 
 Audit này **không chỉ review bằng mắt**: đã chạy code thật, dựng bộ test từ số 0,
 tái hiện từng lỗi bằng execution, sửa, và test lại. Bốn lỗi correctness (1 critical,
@@ -20,7 +35,7 @@ tại trong code** — đã được hiện thực hoá thật bằng dữ liệ
 **Verdict: READY WITH CONDITIONS.** Không còn Critical/High mở. Điều kiện còn lại
 đều là **BLOCKED do thiếu phần cứng** (iPhone thật, máy Android thật, LAN) — các
 đường đó chỉ kiểm chứng được trên máy có thiết bị, và đã có sẵn công cụ đo
-(`test_on_dinh.py`) cho việc đó.
+(`tools/stability_probe.py`) cho việc đó.
 
 ---
 
@@ -36,7 +51,7 @@ tại trong code** — đã được hiện thực hoá thật bằng dữ liệ
 | Python | 3.13.13 (chính) và 3.12.10 (tương thích) |
 | pymobiledevice3 | 10.9.0 |
 | UI deps | customtkinter, tkintermapview, Pillow 12.3 — có sẵn |
-| Thiết bị iOS | **không có** (đường USB/WiFi = BLOCKED) |
+| Thiết bị iOS | **không có trong phiên audit đó** — nhưng chủ repo đã đo riêng trên iPhone cá nhân, xem README §8 |
 | Thiết bị Android | **không có** (chỉ test bằng mock adb) |
 | Mạng ngoài | không dùng trong test (OSRM/Nominatim/elevation đều mock) |
 
@@ -177,7 +192,9 @@ hưởng runtime; để lại tránh churn trên file đang được chỉnh son
 
 ## Tests Added
 
-Từ **0 test** ban đầu → **142 test** (`tests/`), chạy `< 30s`, không cần phần cứng/mạng:
+Từ **0 test** ban đầu → một bộ test đầy đủ trong `tests/`, chạy nhanh, không cần
+phần cứng/mạng. Số lượng đổi theo từng phiên nên **không chép cứng vào đây nữa** —
+đếm bằng `py -3.13 -m pytest tests/ --collect-only -q | tail -1`:
 
 | File | Nội dung |
 |---|---|
@@ -197,9 +214,10 @@ Từ **0 test** ban đầu → **142 test** (`tests/`), chạy `< 30s`, không c
 
 ## Tests Passed
 
-**165 / 165** trên Python 3.13 **và** 3.12 (142 ban đầu + 23 cho tính năng P1/P2 mới:
-routefile GPX/KML/CSV + chống XML-bomb, logging che secret, diagnostics, và UI cho
-nhập/xuất/chẩn đoán/about).
+**Toàn bộ / toàn bộ** trên Python 3.13 **và** 3.12 — bộ test ban đầu cộng phần thêm
+cho tính năng P1/P2 mới (routefile GPX/KML/CSV + chống XML-bomb, logging che secret,
+diagnostics, và UI cho nhập/xuất/chẩn đoán/about). Số thật lấy từ dòng tổng kết của
+`py -3.13 -m pytest tests/`.
 
 ## Tests Failed
 
@@ -209,15 +227,22 @@ Không có (sau khi sửa).
 
 | Đường | Trạng thái |
 |---|---|
-| iOS USB (lockdown, DVT, DDI) | **BLOCKED** — không có iPhone |
-| iOS WiFi (RemotePairing, tunnel userspace, TLS-PSK) | **BLOCKED** — không có iPhone + LAN |
+| iOS USB (lockdown, DVT, DDI) | **hardware-tested** bởi chủ repo trên iPhone cá nhân (150 s, 300/300 gói) — **không** kiểm được trong phiên audit này. Số đo có TRƯỚC bản vá IOS-001 nên đường tự phục hồi chưa từng chạy; cần đo lại. |
+| iOS WiFi (RemotePairing, tunnel userspace, TLS-PSK) | **hardware-tested** bởi chủ repo (183/240 gói, rớt ở giây 95 khi khoá màn hình) — **không** kiểm được trong phiên audit này. |
 | **Android — LDPlayer 9 / Android 14** | **VERIFIED trên thiết bị thật** — kết nối `cmd location`, engine chạy tuyến 15s liên tục (14/14 mẫu dịch chuyển), đường one-shot dự phòng 7/7, và **Google Maps (Play Services FLP) hiện đúng chấm xanh** ở vị trí giả (ảnh chụp Hồ Gươm → Đà Nẵng). Không root, không APK. |
 
 ## Blocked Tests
 
 Không tự động hoá được ở môi trường này (đánh dấu BLOCKED, **không** đánh VERIFIED):
-kết nối thiết bị thật, tunnel iOS 17+, quét WiFi /24 ~35s, số liệu khoá màn hình,
-gọi OSRM/Nominatim/elevation trực tiếp, thời gian tải ảnh bản đồ.
+kết nối thiết bị thật, tunnel iOS 17+, quét WiFi /24 ~35s, gọi OSRM/Nominatim/elevation
+trực tiếp, thời gian tải ảnh bản đồ.
+
+> **Đính chính (vòng audit sau).** Bản gốc của mục này liệt kê "số liệu khoá màn
+> hình" là BLOCKED, mâu thuẫn với README §8 vốn trình bày đúng số liệu đó như đã
+> đo thật. Chủ repo đã xác nhận: **số liệu README §8 là thật**, đo trên iPhone cá
+> nhân ngoài phiên audit. "BLOCKED" ở đây chỉ có nghĩa *không kiểm được trong
+> phiên audit tự động này*, không có nghĩa *chưa từng ai đo*. Hai tài liệu nay đã
+> khớp. Ma trận đầy đủ: `HARDWARE_TEST_PLAN.md`.
 
 ---
 
@@ -266,7 +291,7 @@ Không phát hiện lỗ hổng CRITICAL/HIGH về bảo mật.
 - **Có:** `pyproject.toml` (metadata + version 2.0.0 + entry `bumpspoof=main:main` +
   cấu hình pytest/ruff), `requirements.txt`, `requirements-dev.txt`, `.gitignore`,
   `.github/workflows/ci.yml` (test + lint trên 3.12/3.13, Windows).
-- **Đóng gói (đã làm trong audit):** `packaging/bumpspoof.spec` (PyInstaller,
+- **Đóng gói (đã làm trong audit):** `packaging/bumpspoof.spec` (trước đây bị `.gitignore` nuốt — đã sửa) (PyInstaller,
   `collect_all` cho customtkinter/tkintermapview/pymobiledevice3/PIL + hidden imports),
   `packaging/installer.iss` (Inno Setup), `packaging/BUILD.md`.
 - **Build thật đã chạy:** `packaging/dist/BumpSpoof/BumpSpoof.exe` (185 MB, one-folder,
@@ -292,7 +317,7 @@ Không phát hiện lỗ hổng CRITICAL/HIGH về bảo mật.
 - [x] file hỏng (tours.json, cache) VERIFIED
 - [x] UI không đơ (thao tác nặng ở thread nền)
 - [x] không secret commit, dependency & security audit xong
-- [x] 165 test pass (3.12 + 3.13), ruff bug-class sạch
+- [x] toàn bộ test pass (3.12 + 3.13), ruff bug-class sạch
 - [x] build .exe / installer — **XONG** (đã build & chạy standalone; installer script sẵn)
 - [x] chẩn đoán/Doctor + logging ra file (che secret) + nhập/xuất GPX
 - [x] README chính xác, giới hạn đã ghi rõ
@@ -301,7 +326,7 @@ Không phát hiện lỗ hổng CRITICAL/HIGH về bảo mật.
 
 1. **Đường phần cứng chưa chạy thật** (BLOCKED). Rủi ro cao nhất còn lại — cần một
    buổi test với iPhone (USB + WiFi) và một máy Android thật. Công cụ đo đã có
-   (`test_on_dinh.py`); máy audit có 2 thiết bị Android qua adb nhưng **không spoof
+   (`tools/stability_probe.py`); máy audit có 2 thiết bị Android qua adb nhưng **không spoof
    thật khi chưa được người dùng cho phép**.
 2. **.exe chưa ký số** — SmartScreen sẽ cảnh báo "Unknown publisher" tới khi mua
    code-signing certificate. LOW (không ảnh hưởng chức năng).
@@ -311,7 +336,7 @@ Không phát hiện lỗ hổng CRITICAL/HIGH về bảo mật.
 
 > ## READY WITH CONDITIONS (chỉ còn điều kiện phần cứng)
 >
-> Toàn bộ phần không-phần-cứng **production-ready và đã kiểm chứng**: 165 test xanh
+> Toàn bộ phần không-phần-cứng **production-ready và đã kiểm chứng**: toàn bộ test xanh
 > (3.12 + 3.13), 4 lỗi correctness đã sửa, tính năng "12 tuyến" từ quảng cáo suông
 > thành hiện thực, **và ba mục P1 đã hoàn thành** — đóng gói `.exe` (build thật, chạy
 > standalone không cần Python), màn hình Chẩn đoán/Doctor, logging ra file có che

@@ -19,7 +19,27 @@ def haversine(a: Coord, b: Coord) -> float:
     dphi = math.radians(lat2 - lat1)
     dlmb = math.radians(lon2 - lon1)
     h = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlmb / 2) ** 2
-    return 2.0 * EARTH_R * math.asin(math.sqrt(h))
+    # For near-antipodal points h evaluates to 1 plus a rounding error, and
+    # asin() outside [-1, 1] is a ValueError rather than a slightly wrong
+    # number. Clamping costs nothing and removes a crash that would only ever
+    # appear on somebody else's route.
+    return 2.0 * EARTH_R * math.asin(math.sqrt(min(1.0, max(0.0, h))))
+
+
+def wrap_lon(lon: float) -> float:
+    """Fold any longitude back into [-180, 180)."""
+    return (lon + 540.0) % 360.0 - 180.0
+
+
+def lon_delta(lon_a: float, lon_b: float) -> float:
+    """
+    Signed shortest longitude difference from a to b, in [-180, 180].
+
+    Going from +179° to -179° is two degrees east, not 358 degrees west. The
+    naive subtraction gets that backwards, which is what sent interpolation
+    the wrong way around the planet.
+    """
+    return (lon_b - lon_a + 540.0) % 360.0 - 180.0
 
 
 def bearing(a: Coord, b: Coord) -> float:
@@ -50,8 +70,20 @@ def destination(origin: Coord, heading_deg: float, distance_m: float) -> Coord:
 
 
 def lerp(a: Coord, b: Coord, t: float) -> Coord:
-    """Linear interpolation — accurate enough between dense polyline vertices."""
-    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    """
+    Linear interpolation — accurate enough between dense polyline vertices.
+
+    Longitude is interpolated along the *shorter* arc. Interpolating it
+    directly walked the long way round whenever a segment crossed the
+    antimeridian: the midpoint of 179°E → 179°W came out at 0°E, roughly
+    20,000 km from where the route actually goes. `haversine` always measured
+    that segment correctly, so `Polyline.length` stayed right while `sample`
+    returned a point in the wrong hemisphere — a mismatch nothing would report.
+    """
+    return (
+        a[0] + (b[0] - a[0]) * t,
+        wrap_lon(a[1] + lon_delta(a[1], b[1]) * t),
+    )
 
 
 def path_length(points: List[Coord]) -> float:
@@ -75,8 +107,18 @@ def simplify(points: List[Coord], tolerance_m: float = 6.0) -> List[Coord]:
         return list(points)
 
     lat0 = math.radians(points[n // 2][0])
-    kx = _M_PER_DEG * math.cos(lat0)
-    xy = [(lon * kx, lat * _M_PER_DEG) for lat, lon in points]
+    # Near the poles cos(lat) collapses and every longitude maps to the same x,
+    # which would let the pass discard points that are genuinely far apart. A
+    # floor keeps the projection usable there; it is a flat-earth
+    # approximation either way, and only ever decides which vertices to drop.
+    kx = _M_PER_DEG * max(math.cos(lat0), 0.05)
+    # Unwrap longitudes onto a continuous line before projecting. Left as-is, a
+    # segment crossing the antimeridian jumps 360° in x and reads as a
+    # 40,000 km leap, so no vertex around it can ever be simplified away.
+    lons: List[float] = [points[0][1]]
+    for i in range(1, n):
+        lons.append(lons[-1] + lon_delta(points[i - 1][1], points[i][1]))
+    xy = [(lons[i] * kx, points[i][0] * _M_PER_DEG) for i in range(n)]
 
     keep = [False] * n
     keep[0] = keep[-1] = True

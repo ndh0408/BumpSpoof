@@ -16,8 +16,8 @@ class BaseTransport(ABC):
         """Open the channel. Return True on success."""
 
     @abstractmethod
-    def disconnect(self) -> None:
-        """Close the channel and restore the device's real GPS."""
+    def disconnect(self, clear_location: bool = True) -> None:
+        """Close the channel; optionally restore the device's real GPS."""
 
     @abstractmethod
     def send_location(

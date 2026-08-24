@@ -1,0 +1,4220 @@
+/* ── tokens ──────────────────────────────────────────────────────────────── */
+/*
+ * Names and values below are read straight out of the .pen document's own
+ * variable table (GetVariables), not invented here. Keeping the designer's
+ * vocabulary means "bg-elev is too light" points at exactly one line, in both
+ * the design file and this stylesheet.
+ *
+ *   bg-root #0A0C0F · bg-panel #111419 · bg-elev #171B22 · bg-elev-2 #1E242D
+ *   border #272E39 · border-soft #1C222B
+ *   text #E9EDF3 · text-dim #97A1B0 · text-faint #67707E
+ *   accent #5B8CFF · accent-soft #1B2540 · cyan #4FC3F7
+ *   live #35D07F · live-soft #11291E · route #FFB454
+ *   warn #FFC53D · danger #FF5C5C
+ *   map-water #0B1017 · map-land #182029
+ *   font-ui Inter · font-mono JetBrains Mono
+ */
+
+:root {
+  /* ── the .pen variable table, verbatim ── */
+  --bg-root: #0a0c0f;
+  --bg-panel: #111419;
+  --bg-elev: #171b22;
+  --bg-elev-2: #1e242d;
+  --border: #272e39;
+  --border-soft: #1c222b;
+  --text: #e9edf3;
+  --text-dim: #97a1b0;
+  --text-faint: #67707e;
+  --accent: #5b8cff;
+  --accent-soft: #1b2540;
+  --live: #35d07f;
+  --live-soft: #11291e;
+  --route: #ffb454;
+  --danger: #ff5c5c;
+  --warn: #ffc53d;
+  --cyan: #4fc3f7;
+  --map-water: #0b1017;
+  --map-land: #182029;
+  --font-ui: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* ── aliases used by this stylesheet ──
+     Every one resolves to a .pen variable above. They exist because CSS reads
+     better with a role name at the point of use, and because a handful of
+     shades the design uses inline (a second text step, a deeper live tint)
+     have no variable of their own in the .pen file. */
+  --bg-app: var(--map-water);
+  --surface: var(--bg-panel);
+  --surface-2: var(--bg-elev);
+  --surface-3: #1c222b;
+  --surface-4: var(--bg-elev-2);
+  --surface-raised: #14171c;
+  --field: var(--bg-root);
+  --line: var(--border);
+  --line-soft: var(--border-soft);
+  --line-strong: #31414f;
+  --text-2: #b7c2d0;
+  --text-3: var(--text-dim);
+  --text-muted: var(--text-faint);
+  --text-dim-2: #4c5563;
+  --accent-bg: var(--accent-soft);
+  --info: var(--cyan);
+  --info-bg: #0f2233;
+  --live-bg: var(--live-soft);
+  --live-bg-deep: #07130d;
+  --route-bg: #6b5424;
+  --font: var(--font-ui);
+  --mono: var(--font-mono);
+
+
+  /* Glass panels float over the map: 90% surface plus a blur. `E6` is the
+     alpha the design uses on every floating card (bg-[#111419E6]). */
+  --glass: rgba(17, 20, 25, 0.9);
+  --glass-blur: blur(9px);
+
+  /* Two distinct edge colours, and the design uses them for different jobs:
+     #1C222B separates the chrome regions (titlebar/rail/panel borders, 65
+     uses), #272E39 outlines cards and controls (165 uses). Collapsing them
+     into one grey is the quickest way to make this design look wrong. */
+  --line: #272e39;
+  --line-soft: #1c222b;
+  --line-strong: #31414f;
+
+  /* Recessed fields sit BELOW the surface they are on — inputs are painted
+     with the app background, not a lighter grey. */
+  --field: #0a0c0f;
+
+  /* Text ramp. Four steps, all used — #67707E is the single most common
+     colour in the whole design (196 occurrences), i.e. secondary label text
+     carries most of the surface area. */
+  --text: #e9edf3;
+  --text-2: #b7c2d0;
+  --text-3: #97a1b0;
+  --text-muted: #67707e;
+  --text-dim: #4c5563;
+
+  /* Accents. Blue is the interactive accent, cyan the informational one,
+     green means live/running, amber means the route itself. */
+  --accent: #5b8cff;
+  --accent-bg: #1b2540;
+  /* Cyan is not decoration: it is the ACTIVE-state outline throughout the
+     design (74 uses of `outline:1.6px solid #4FC3F7`). Blue is the primary
+     action colour; cyan says "this is the one you are on". */
+  --info: #4fc3f7;
+  --info-bg: #0f2233;
+  --focus-ring: 1.6px solid #4fc3f7;
+  --live: #35d07f;
+  --live-bg: #11291e;
+  --live-bg-deep: #07130d;
+  --route: #ffb454;
+  --route-bg: #6b5424;
+  --warn: #ffc53d;
+  --danger: #ff5c5c;
+
+  /* The two gradients in the design, verbatim. */
+  --grad-brand: linear-gradient(-125deg, #5b8cff 14.099%, #35d07f 85.901%);
+  --grad-progress: linear-gradient(90deg, #35d07f 0%, #ffb454 100%);
+
+  /* Radii — 10px carries the design (31 uses); the rest are deliberate. */
+  --r-sm: 5px;
+  --r: 8px;
+  --r-md: 10px;
+  --r-lg: 12px;
+  --r-xl: 14px;
+  --r-pill: 99px;
+
+  /* Type scale, in the sizes the design actually uses. */
+  --t-8: 8.5px;    /* waypoint index badges only */
+  --t-9: 9px;
+  --t-95: 9.5px;
+  --t-10: 10px;
+  --t-105: 10.5px;
+  --t-11: 11px;
+  --t-115: 11.5px;
+  --t-12: 12px;
+  --t-125: 12.5px;
+  --t-13: 13px;
+  --t-135: 13.5px;
+  --t-14: 14px;
+  --t-15: 15px;
+
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+
+  /* Verbatim from the design: 48 floating cards share the first recipe, the
+     primary button carries a blue glow, the modal a much deeper drop. */
+  --shadow-float: 0 6px 24px 0 #00000059;
+  --shadow-glow: 0 4px 16px 0 #5b8cff66;
+  --shadow-modal: 0 24px 64px 0 #000000a6;
+
+  /* Shell geometry. These four numbers are the app frame; the design artboard
+     is exactly 1600x1000 and 78 + 368 + 1154 = 1600 across. */
+  --h-titlebar: 46px;
+  --w-rail: 78px;
+  --w-panel: 368px;
+  --h-actionbar: 78px;
+  /* The panel's content column is a fixed 328px in every screen — 368 minus
+     20px of padding a side. Rows are sized to it rather than to 100%, which
+     is what keeps the lists aligned across screens. */
+  --w-panel-content: 328px;
+
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* ── reset ───────────────────────────────────────────────────────────────── */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;               /* the shell scrolls its panes, never itself */
+}
+
+body {
+  background: var(--bg-root);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--t-12);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  /* A desktop app should not feel like a web page: no text selection on
+     chrome, no drag-select of labels, no rubber-band. Inputs opt back in. */
+  user-select: none;
+  cursor: default;
+}
+
+input,
+textarea,
+[contenteditable] {
+  user-select: text;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-sm);
+}
+
+/* Scrollbars: thin and dark, or they punch a bright hole in a dark panel. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--r-pill);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+  background-clip: padding-box;
+}
+
+/* ── shell ───────────────────────────────────────────────────────────────── */
+
+.app {
+  display: grid;
+  grid-template-rows: var(--h-titlebar) 1fr;
+  grid-template-columns: var(--w-rail) var(--w-panel) 1fr;
+  grid-template-areas:
+    'titlebar titlebar titlebar'
+    'rail     panel    stage';
+  height: 100vh;
+  background: var(--bg-app);
+}
+
+.titlebar {
+  grid-area: titlebar;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  /* pywebview frameless windows drag by this strip. */
+  -webkit-app-region: drag;
+}
+
+.titlebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: var(--t-13);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.titlebar__mark {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-sm);
+  background: var(--grad-brand);
+  flex: none;
+}
+
+.titlebar__version {
+  font-family: var(--mono);
+  font-size: var(--t-10);
+  color: var(--text-dim-2);
+  padding-top: 1px;
+}
+
+.titlebar__spacer {
+  flex: 1;
+}
+
+.titlebar__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.rail {
+  grid-area: rail;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.rail__spacer {
+  flex: 1;
+}
+
+.panel {
+  grid-area: panel;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;                  /* lets the scroll area actually scroll */
+  background: var(--surface-2);
+  border-right: 1px solid var(--line);
+}
+
+.panel__head {
+  flex: none;
+  padding: 15px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.panel__title {
+  margin: 0;
+  font-size: var(--t-15);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.panel__subtitle {
+  margin: 3px 0 0;
+  font-size: var(--t-11);
+  color: var(--text-muted);
+}
+
+.panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.panel__foot {
+  flex: none;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.stage {
+  grid-area: stage;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg-root);
+}
+
+.stage__map {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+/* Floating cards over the map — the design's signature surface. */
+.floater {
+  position: absolute;
+  z-index: 400;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-float);
+}
+
+.floater--tl { left: 20px; top: 20px; }
+.floater--tr { right: 20px; top: 20px; }
+.floater--bl { left: 20px; bottom: 20px; }
+.floater--br { right: 20px; bottom: 20px; }
+
+.actionbar {
+  flex: none;
+  height: var(--h-actionbar);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+.actionbar__spacer {
+  flex: 1;
+}
+
+.bs-measure-label {
+  padding: 5px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  font: 600 var(--t-11)/1 var(--font-mono);
+}
+
+.bs-measure-label::before { display: none; }
+
+/* ── 1. button ───────────────────────────────────────────────────────────── */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: var(--t-12);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-4);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.btn--primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #06101f;
+  font-weight: 600;
+  box-shadow: var(--shadow-glow);
+}
+.btn--primary:hover:not(:disabled) {
+  background: #6f9aff;
+  border-color: transparent;
+  color: #06101f;
+}
+
+.btn--go {
+  background: var(--live);
+  border-color: transparent;
+  color: var(--live-bg-deep);
+  font-weight: 600;
+}
+.btn--go:hover:not(:disabled) {
+  background: #45dc8d;
+  border-color: transparent;
+  color: var(--live-bg-deep);
+}
+
+.btn--danger {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
+.btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn--ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-3);
+}
+.btn--ghost:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.btn--lg { height: 42px; padding: 0 20px; font-size: var(--t-13); }
+.btn--sm { height: 28px; padding: 0 10px; font-size: var(--t-11); }
+.btn--block { width: 100%; }
+
+.btn__icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+/* ── 2. icon button ──────────────────────────────────────────────────────── */
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text-3);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.icon-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.icon-btn[aria-pressed='true'] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.icon-btn--danger:hover {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+
+.icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ── 3. rail item ────────────────────────────────────────────────────────── */
+
+.rail-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 66px;
+  padding: 10px 0;
+  border-radius: var(--r-lg);
+  color: var(--text-muted);
+  font-size: var(--t-9);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.rail-item:hover {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.rail-item[aria-current='page'] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+/* The active marker is a bar on the rail's inner edge, matching the design. */
+.rail-item[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 3px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+}
+
+.rail-item svg {
+  width: 19px;
+  height: 19px;
+}
+
+.rail-item__badge {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  min-width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  background: var(--live);
+  border: 2px solid var(--surface);
+}
+
+/* ── 4. segmented control ────────────────────────────────────────────────── */
+
+.segment {
+  display: inline-flex;
+  padding: 3px;
+  gap: 3px;
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.segment--block {
+  display: flex;
+  width: 100%;
+}
+
+.segment__option {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-size: var(--t-11);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.segment__option:hover:not([aria-selected='true']) {
+  color: var(--text-2);
+}
+
+.segment__option[aria-selected='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.segment__option:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.segment__option svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* ── 5. chip ─────────────────────────────────────────────────────────────── */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--r-pill);
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: var(--t-10);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: currentColor;
+  flex: none;
+}
+
+.chip--live {
+  background: var(--live-bg);
+  border-color: color-mix(in srgb, var(--live) 35%, transparent);
+  color: var(--live);
+}
+
+.chip--route {
+  background: color-mix(in srgb, var(--route) 14%, transparent);
+  border-color: color-mix(in srgb, var(--route) 35%, transparent);
+  color: var(--route);
+}
+
+.chip--info {
+  background: var(--info-bg);
+  border-color: color-mix(in srgb, var(--info) 30%, transparent);
+  color: var(--info);
+}
+
+.chip--warn {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  color: var(--warn);
+}
+
+.chip--danger {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+}
+
+.chip--mono {
+  font-family: var(--mono);
+  letter-spacing: -0.02em;
+}
+
+/* A live chip pulses so "running" is legible without reading it. */
+.chip--live .chip__dot {
+  animation: chip-pulse 1.8s var(--ease) infinite;
+}
+
+@keyframes chip-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip--live .chip__dot { animation: none; }
+}
+
+/* ── 6. switch ───────────────────────────────────────────────────────────── */
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.switch__input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.switch__track {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: none;
+  border-radius: 11px;
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.switch__thumb {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--r-pill);
+  background: var(--text-muted);
+  transition: translate 160ms var(--ease), background 140ms var(--ease);
+}
+
+.switch__input:checked + .switch__track {
+  background: var(--accent);
+  border-color: transparent;
+}
+
+.switch__input:checked + .switch__track .switch__thumb {
+  translate: 16px -50%;
+  background: #fff;
+}
+
+.switch__input:focus-visible + .switch__track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch__input:disabled + .switch__track {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.switch__label {
+  font-size: var(--t-12);
+  color: var(--text-2);
+}
+
+.switch__hint {
+  display: block;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+/* ── 7. slider ───────────────────────────────────────────────────────────── */
+
+.slider {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.slider__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.slider__label {
+  font-size: var(--t-11);
+  color: var(--text-3);
+}
+
+.slider__value {
+  font-family: var(--mono);
+  font-size: var(--t-11);
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+
+.slider__input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--surface-4);
+  outline: none;
+  cursor: pointer;
+}
+
+/* The filled portion is painted by JS into --fill so both engines agree;
+   Firefox's ::-moz-range-progress and WebKit's lack of one otherwise
+   disagree about which half is coloured. */
+.slider__input {
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--fill, 0%),
+    var(--surface-4) var(--fill, 0%),
+    var(--surface-4) 100%
+  );
+}
+
+.slider__input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: #fff;
+  border: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: grab;
+}
+
+.slider__input::-webkit-slider-thumb:active {
+  cursor: grabbing;
+}
+
+.slider__input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--r-pill);
+  background: #fff;
+  border: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  cursor: grab;
+}
+
+.slider__ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--t-9);
+  color: var(--text-dim-2);
+  font-family: var(--mono);
+}
+
+/* ── 8. input ────────────────────────────────────────────────────────────── */
+
+.input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  transition: border-color 120ms var(--ease), background 120ms var(--ease);
+}
+
+.input:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: -0.8px;
+  border-color: transparent;
+}
+
+.input__field {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--t-12);
+}
+
+.input__field::placeholder {
+  color: var(--text-dim-2);
+}
+
+.input__icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.input__suffix {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--t-10);
+  color: var(--text-muted);
+}
+
+.input--mono .input__field {
+  font-family: var(--mono);
+  letter-spacing: -0.02em;
+}
+
+.input--invalid {
+  border-color: var(--danger);
+}
+
+.input--textarea {
+  height: auto;
+  padding: 9px 11px;
+  align-items: stretch;
+}
+
+.input--textarea .input__field {
+  resize: vertical;
+  min-height: 62px;
+  line-height: 1.5;
+}
+
+/* ── 9. select ───────────────────────────────────────────────────────────── */
+
+.select {
+  position: relative;
+  display: block;
+}
+
+.select__control {
+  width: 100%;
+  height: 38px;
+  padding: 0 32px 0 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--t-12);
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
+  transition: border-color 120ms var(--ease);
+}
+
+.select__control:hover {
+  border-color: var(--line-strong);
+}
+
+.select__control:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.select__control:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Native option lists render in the OS popup, which ignores page CSS — style
+   what we can so the closed control and the open list are not wildly apart. */
+.select__control option {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.select__chevron {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+/* ── 10. section label ───────────────────────────────────────────────────── */
+
+.section-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-9);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-dim-2);
+  margin: 0;
+}
+
+.section-label::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line-soft);
+}
+
+.section-label__action {
+  font-size: var(--t-10);
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--accent);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ── 11. check row ───────────────────────────────────────────────────────── */
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 0;
+  font-size: var(--t-11);
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.check-row__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin-top: 1px;
+  border-radius: var(--r-sm);
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+  color: var(--text-dim-2);
+}
+
+.check-row__mark svg {
+  width: 10px;
+  height: 10px;
+}
+
+.check-row--ok .check-row__mark {
+  background: var(--live-bg);
+  border-color: color-mix(in srgb, var(--live) 40%, transparent);
+  color: var(--live);
+}
+.check-row--ok { color: var(--text-2); }
+
+.check-row--warn .check-row__mark {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  color: var(--warn);
+}
+
+.check-row--fail .check-row__mark {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--danger);
+}
+.check-row--fail { color: var(--text-2); }
+
+.check-row__text { flex: 1; min-width: 0; }
+
+.check-row__title {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.check-row__detail {
+  display: block;
+  color: var(--text-muted);
+  font-size: var(--t-10);
+  margin-top: 1px;
+}
+
+/* ── 12. place row ───────────────────────────────────────────────────────── */
+
+.place-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  text-align: left;
+  transition: background 110ms var(--ease);
+}
+
+.place-row:hover {
+  background: var(--surface-3);
+}
+
+.place-row[aria-selected='true'] {
+  background: var(--accent-bg);
+}
+
+.place-row__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--r);
+  background: var(--surface-4);
+  font-size: var(--t-13);
+}
+
+.place-row__body { flex: 1; min-width: 0; }
+
+.place-row__name {
+  display: block;
+  font-size: var(--t-12);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.place-row__meta {
+  display: block;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+
+.place-row__aside {
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--t-10);
+  color: var(--text-dim-2);
+}
+
+/* ── 13. waypoint row ────────────────────────────────────────────────────── */
+
+.waypoint-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--r);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  transition: border-color 110ms var(--ease), background 110ms var(--ease);
+}
+
+.waypoint-row:hover {
+  border-color: var(--line);
+  background: var(--surface-4);
+}
+
+.waypoint-row__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--info-bg);
+  color: var(--info);
+  font-family: var(--mono);
+  font-size: var(--t-9);
+  font-weight: 600;
+}
+
+.waypoint-row__body { flex: 1; min-width: 0; }
+
+.waypoint-row__coord {
+  display: block;
+  font-family: var(--mono);
+  font-size: var(--t-11);
+  color: var(--text-2);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.waypoint-row__note {
+  display: block;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.waypoint-row__grip {
+  flex: none;
+  color: var(--text-dim-2);
+  cursor: grab;
+}
+
+.waypoint-row__grip svg { width: 12px; height: 12px; }
+
+.waypoint-row--passed { opacity: 0.5; }
+.waypoint-row--passed .waypoint-row__index {
+  background: var(--live-bg);
+  color: var(--live);
+}
+
+/* ── 14. tour card ───────────────────────────────────────────────────────── */
+
+.tour-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 100%;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  text-align: left;
+  transition: border-color 130ms var(--ease), background 130ms var(--ease);
+}
+
+.tour-card:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-4);
+}
+
+.tour-card[aria-selected='true'] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.tour-card__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.tour-card__glyph {
+  font-size: var(--t-15);
+  line-height: 1;
+  flex: none;
+}
+
+.tour-card__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-12);
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.tour-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tour-card__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+}
+
+.tour-card__sep {
+  width: 3px;
+  height: 3px;
+  border-radius: var(--r-pill);
+  background: var(--text-dim-2);
+}
+
+/* ── 15. metric ──────────────────────────────────────────────────────────── */
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.metric__label {
+  font-size: var(--t-9);
+  font-weight: 500;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-dim-2);
+  white-space: nowrap;
+}
+
+.metric__value {
+  font-family: var(--mono);
+  font-size: var(--t-15);
+  font-weight: 500;
+  color: var(--text);
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  /* Digits must not reflow the row as they tick. */
+  font-variant-numeric: tabular-nums;
+}
+
+.metric__unit {
+  font-size: var(--t-10);
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.metric--live .metric__value { color: var(--live); }
+.metric--route .metric__value { color: var(--route); }
+.metric--lg .metric__value { font-size: 20px; }
+
+.metric-group {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.metric-divider {
+  width: 1px;
+  height: 30px;
+  background: var(--line);
+  flex: none;
+}
+
+/* ── progress ────────────────────────────────────────────────────────────── */
+
+.progress {
+  height: 4px;
+  width: 100%;
+  border-radius: var(--r-pill);
+  background: var(--surface-4);
+  overflow: hidden;
+}
+
+.progress__fill {
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--grad-progress);
+  transition: width 240ms var(--ease);
+}
+
+/* ── note ────────────────────────────────────────────────────────────────── */
+
+.note {
+  display: flex;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: var(--r-md);
+  background: var(--info-bg);
+  border: 1px solid color-mix(in srgb, var(--info) 22%, transparent);
+  font-size: var(--t-11);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+
+.note__icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--info);
+}
+
+.note--warn {
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 25%, transparent);
+}
+.note--warn .note__icon { color: var(--warn); }
+
+.note--danger {
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+}
+.note--danger .note__icon { color: var(--danger); }
+
+.note--live {
+  background: var(--live-bg);
+  border-color: color-mix(in srgb, var(--live) 25%, transparent);
+}
+.note--live .note__icon { color: var(--live); }
+
+/* ── empty state ─────────────────────────────────────────────────────────── */
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--t-11);
+  line-height: 1.5;
+}
+
+.empty svg {
+  width: 26px;
+  height: 26px;
+  color: var(--text-dim-2);
+}
+
+/* ── utility ─────────────────────────────────────────────────────────────── */
+
+.row { display: flex; align-items: center; gap: 8px; }
+.row--between { justify-content: space-between; }
+.col { display: flex; flex-direction: column; gap: 8px; }
+.grow { flex: 1; min-width: 0; }
+.mono { font-family: var(--mono); letter-spacing: -0.02em; }
+.dim { color: var(--text-muted); }
+.hidden { display: none !important; }
+.stack-list { display: flex; flex-direction: column; gap: 4px; }
+
+/* ── shell pieces ────────────────────────────────────────────────────────── */
+/* These are specific to the app frame rather than the reusable component set,
+   so they live below the fifteen. Geometry is measured from the design. */
+
+.device-pill {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 12px 0 10px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+  transition: border-color 120ms var(--ease);
+}
+
+.device-pill:hover { border-color: var(--line-strong); }
+
+.device-pill__dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--text-dim-2);
+}
+.device-pill__dot[data-state='ready'] { background: var(--live); }
+.device-pill__dot[data-state='busy'] { background: var(--warn); }
+.device-pill__dot[data-state='error'] { background: var(--danger); }
+
+.device-pill__body { display: flex; flex-direction: column; align-items: flex-start; }
+.device-pill__name { font-size: var(--t-11); color: var(--text); line-height: 1.25; }
+.device-pill__meta { font-size: var(--t-9); color: var(--text-muted); line-height: 1.25; }
+
+/* Map placeholder — replaced by Leaflet in phase 3. */
+.map-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background:
+    linear-gradient(var(--line-soft) 1px, transparent 1px) 0 0 / 100% 88px,
+    linear-gradient(90deg, var(--line-soft) 1px, transparent 1px) 0 0 / 144px 100%,
+    var(--bg-app);
+  color: var(--text-muted);
+  font-size: var(--t-12);
+  text-align: center;
+  line-height: 1.6;
+}
+.map-placeholder svg { width: 26px; height: 26px; color: var(--text-dim-2); }
+.map-placeholder p { margin: 0; }
+
+/* Map tool selector. */
+.map-tools { display: flex; gap: 3px; padding: 4px; border-radius: var(--r-lg); }
+
+.map-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--r);
+  color: var(--text-3);
+  font-size: var(--t-11);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+.map-tool:hover { background: var(--surface-3); color: var(--text); }
+.map-tool[aria-checked='true'] {
+  background: var(--info-bg);
+  color: var(--info);
+  outline: var(--focus-ring);
+  outline-offset: -0.8px;
+}
+.map-tool svg { width: 14px; height: 14px; }
+
+/* Quick search sits centred above the map. */
+.quick-search {
+  left: 50%;
+  translate: -50% 0;
+  top: 20px;
+  width: 360px;
+  padding: 0;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.input--bare {
+  background: transparent;
+  border: 0;
+  height: 40px;
+}
+.input--bare:focus-within { outline: none; border-color: transparent; }
+
+.kbd {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: var(--t-9);
+  letter-spacing: -0.02em;
+}
+
+/* Map control stack. */
+.map-controls {
+  top: 82px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 11px;
+}
+
+/* Live HUD. */
+.hud {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--r-xl);
+  min-width: 452px;
+}
+.hud__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hud__rate { font-size: var(--t-10); color: var(--text-muted); }
+.hud__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Legend + scale bar. */
+.legend { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; min-width: 200px; }
+.legend__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.legend__list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-10);
+  color: var(--text-3);
+}
+.legend__swatch { width: 10px; height: 10px; border-radius: var(--r-pill); flex: none; }
+.legend__swatch--passed { background: var(--live); }
+.legend__swatch--ahead { background: var(--info); }
+.legend__swatch--route { background: var(--route); border-radius: 2px; height: 3px; width: 14px; }
+.legend__swatch--done { background: var(--live); border-radius: 2px; height: 3px; width: 14px; }
+.legend__scale { display: flex; align-items: center; gap: 8px; font-size: var(--t-9); color: var(--text-dim-2); }
+.legend__bar { flex: 1; height: 3px; background: var(--text-dim-2); border-radius: var(--r-pill); }
+
+/* Transient warnings stack above the action bar, newest at the bottom. */
+.toast-rail {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  translate: -50% 0;
+  z-index: 500;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  max-width: 520px;
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-float);
+  font-size: var(--t-11);
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.toast svg { width: 14px; height: 14px; flex: none; margin-top: 2px; }
+.toast--warn svg { color: var(--warn); }
+.toast--danger svg { color: var(--danger); }
+.toast--info svg { color: var(--info); }
+.toast--live svg { color: var(--live); }
+.toast__close { flex: none; color: var(--text-dim-2); }
+.toast__close:hover { color: var(--text); }
+.toast__close svg { width: 12px; height: 12px; margin: 0; }
+
+/* Action-bar progress cluster. */
+.run-progress { display: flex; flex-direction: column; gap: 5px; min-width: 300px; }
+.run-progress__head { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.run-progress__head b { color: var(--text); font-family: var(--mono); font-weight: 500; }
+.run-progress__detail { margin: 0; font-size: var(--t-10); color: var(--text-muted); }
+
+/* ── icon sizing safety net ──────────────────────────────────────────────── */
+/*
+ * An <svg> with no width/height falls back to the CSS default of 300x150 —
+ * not to its viewBox. So a single `icon('star')` dropped into a row without a
+ * sizing rule silently becomes a 300px-wide element and shoves the layout
+ * apart, which is exactly what happened to .place-row__aside here (measured:
+ * 300px wide, overflowing the 328px column by 30px).
+ *
+ * Rather than remember a size rule at every call site, every sprite icon gets
+ * the design's common 15px by default; components that want another size set
+ * one and win on specificity. This is a floor, not a policy.
+ */
+svg:has(> use) {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+/* Range inputs carry a UA margin that pushes them past their container. */
+.slider__input {
+  margin: 0;
+  display: block;
+}
+
+/* ── fullscreen takeover ─────────────────────────────────────────────────── */
+/*
+ * The first-launch wizard is drawn as a whole-window screen with no rail, no
+ * panel column and no map. Rather than build a second shell for it, the one
+ * shell collapses: the panel spans every column and the rest is hidden.
+ */
+body.is-fullscreen .rail,
+body.is-fullscreen .stage {
+  display: none;
+}
+
+body.is-fullscreen .app {
+  grid-template-columns: 1fr;
+  grid-template-areas:
+    'titlebar'
+    'panel';
+}
+
+body.is-fullscreen .panel {
+  border-right: 0;
+  background: var(--bg-root);
+}
+
+body.is-fullscreen .panel__head {
+  display: none;               /* a takeover screen draws its own heading */
+}
+
+body.is-fullscreen .panel__body {
+  padding: 0;
+  gap: 0;
+}
+
+
+/* ═══ màn support (nối từ builder) ═══ */
+
+/* ── support: màn Hỗ trợ ─────────────────────────────────────────────────── */
+
+/* Thẻ nội dung trong panel. Panel đã là bg-elev nên thẻ dùng nấc kế tiếp. */
+.support-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+
+.support-card__text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-11);
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.support-card__hint {
+  font-size: var(--t-10);
+  color: var(--text-muted);
+}
+
+/* Ô icon 38×38 — spec 06, header modal. */
+.support-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: var(--r-md);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.support-glyph svg { width: 19px; height: 19px; }
+
+/* Hai nút cạnh nhau trong cột 328 (spec vẽ mỗi nút 160, gap 8). */
+.support-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* Hàng key–value: key 10px viết hoa, value 11.5px (spec 06, panel Giới thiệu). */
+.support-kv { display: flex; flex-direction: column; gap: 6px; }
+.support-kv__row { display: flex; align-items: baseline; gap: 10px; }
+.support-kv__key {
+  flex: none;
+  width: 108px;
+  font-size: var(--t-10);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim-2);
+}
+.support-kv__val {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-115);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+/* Khối giới thiệu (panel + aside modal dùng chung). */
+.support-about { display: flex; flex-direction: column; gap: 12px; }
+.support-about__brand { display: flex; align-items: center; gap: 10px; }
+.support-about__name {
+  display: block;
+  font-size: var(--t-13);
+  font-weight: 600;
+  color: var(--text);
+}
+.support-about__meta {
+  display: block;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+}
+.support-mark {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--r);
+  background: var(--grad-brand);
+}
+
+/* ── modal Chẩn đoán — lớp phủ #05070ACC + blur 5, theo spec 06 ─────────── */
+.support-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(5, 7, 10, 0.8);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.support-doctor {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 100%);
+  max-height: min(640px, 100%);
+  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+.support-doctor__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.support-doctor__title { margin: 0; font-size: var(--t-15); font-weight: 600; }
+.support-doctor__sub {
+  margin: 2px 0 0;
+  font-size: var(--t-105);
+  color: var(--text-muted);
+}
+
+.support-doctor__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.support-doctor__checks {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 10px 14px;
+}
+.support-doctor__aside {
+  flex: none;
+  width: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px;
+  background: var(--bg-root);
+  border-left: 1px solid var(--line-soft);
+}
+
+/* Dòng check — badge 52 · tên 224 · mô tả co giãn (spec: .doctor-row). */
+.support-doctor-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.support-doctor-row:last-child { border-bottom: 0; }
+.support-doctor-row__badge {
+  flex: none;
+  width: 52px;
+  padding: 3px 0;
+  border-radius: 6px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: var(--t-95);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.support-doctor-row__badge--pass { background: var(--live-bg); color: var(--live); }
+.support-doctor-row__badge--warn {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  color: var(--warn);
+}
+.support-doctor-row__badge--fail {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+.support-doctor-row__name {
+  flex: none;
+  width: 224px;
+  font-size: var(--t-125);
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.support-doctor-row__detail {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-115);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.support-doctor__foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line-soft);
+}
+.support-doctor__summary {
+  margin: 0;
+  font-size: var(--t-12);
+  color: var(--text-3);
+}
+
+
+/* ═══ màn sim (nối từ builder) ═══ */
+
+/* ── màn Mô phỏng (sim) ──────────────────────────────────────────────────── */
+
+.sim-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Hai icon reset/ellipsis của header panel trong bản vẽ — .panel__head thuộc
+   shell nên chúng nằm ở hàng đầu panel body, canh phải. */
+.sim-head-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Nhãn mini viết hoa (TỐC ĐỘ PHÁT / NHIỄU GPS / NGHỈ Ở MỖI ĐIỂM). */
+.sim-cap {
+  font-size: var(--t-10);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* Thẻ Tốc độ — khung bg-elev r12 viền border padding 14 gap 11, theo bản vẽ. */
+.sim-speed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.sim-speed-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sim-speed-value {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* > 200 km/h: nhãn chuyển vàng (cảnh báo nhảy cóc phía client). */
+.sim-speed-value--warn {
+  color: var(--warn);
+}
+
+/* Chip chế độ tốc độ: nền accent-soft, chấm + chữ accent — app.css chưa có
+   biến thể accent cho .chip. */
+.sim-chip-accent {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: var(--accent);
+}
+
+/* Dòng hint 10.5px/1.4 text-faint dưới mỗi mục. */
+.sim-hint {
+  margin: 0;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+/* Thẻ biểu đồ nhịp gửi. */
+.sim-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+/* 100px = cột cao nhất 68 + hai hàng nhãn 8.5px + gap, đúng vùng vẽ bản gốc. */
+.sim-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 7px;
+  height: 100px;
+}
+
+.sim-chart-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.sim-chart-num {
+  font-family: var(--font-mono);
+  font-size: var(--t-8);
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* Cột thường: bản vẽ dùng #2E3B57 (không có token) — xấp xỉ bằng color-mix
+   từ token accent + bg-elev-2 để không sinh hex mới ngoài bảng màu. */
+.sim-chart-bar {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--accent) 25%, var(--bg-elev-2));
+}
+
+.sim-chart-bar--accent {
+  background: var(--accent);
+}
+
+.sim-chart-bar--warn {
+  background: var(--warn);
+}
+
+/* Link 'tự động' dựng disabled — API set_tick_mode chưa có trong cầu nối. */
+.sim-action-off {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+
+/* ═══ màn settings (nối từ builder) ═══ */
+
+/* ── màn Cài đặt (settings) ─────────────────────────────────────────────── */
+
+.settings-head {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-row__label {
+  font-size: var(--t-12);
+  color: var(--text-2);
+}
+
+.settings-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-hint {
+  display: block;
+  margin: 0;
+  font-size: var(--t-10);
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.settings-path {
+  font-family: var(--mono);
+  font-size: var(--t-115);
+  color: var(--text-3);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Stepper — component mới của spec 09: khung 116×26, ô −/26 · giá trị/64 · +/26 */
+.settings-stepper {
+  display: inline-flex;
+  align-items: stretch;
+  width: 116px;
+  height: 26px;
+  flex: none;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+
+.settings-stepper__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  flex: none;
+  color: var(--text-3);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.settings-stepper__btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.settings-stepper__btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.settings-stepper__value {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: var(--t-11);
+  color: var(--text);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+
+/* ═══ màn device (CSS dựng lại) ═══ */
+
+/* ── màn Thiết bị (device) ───────────────────────────────────────────────── */
+/*
+ * Phủ cả spec 02 (iOS · USB/WiFi) lẫn spec 07 (Android · ADB): cùng một module
+ * nên cùng một tiền tố `.device-`. Số đo lấy từ hai bản vẽ —
+ * design/02-thiet-bi.html (thẻ thiết bị `UFeGS`) và design/07-android.html
+ * (ba thẻ đường bơm `Mode · …`) — quy về token của app.css.
+ *
+ * Cột panel là 368 (nội dung 328), nên mọi khối ở đây dùng width:100% và
+ * min-width:0 để chuỗi dài (serial, UDID che, mã lệnh) cắt gọn thay vì đẩy ngang.
+ */
+
+.device-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-family: var(--font-ui);
+}
+
+/* Nhãn nhóm rời "NỀN TẢNG / CÁCH KẾT NỐI / PROVIDER ĐÃ ĐỔI" — bản vẽ ghi rõ
+   đây KHÔNG phải SectionLabel: 10/700, letterSpacing 1.4 (=0.14em), text-faint,
+   không có vạch kẻ chạy hết hàng. */
+.device-label {
+  font-size: var(--t-10);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* Dòng chú thích 10.5/1.4 dưới một mục (hint dò máy, ghi chú quyền mock,
+   trạng thái provider). Là <p> nên phải tự bỏ margin của UA. */
+.device-caption {
+  margin: 0;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+/* Nút "Bật WiFi cho iPhone này (cắm USB)" — biến thể của .btn, viết đè bằng
+   class riêng chứ không sửa .btn. Bản vẽ: nền #12301F, viền #2C6B45, chữ live
+   12.5/600, padding [11,12] → cao 38. Hai màu ngoài bảng token nên dựng lại
+   bằng color-mix từ --live + --bg-root. */
+.device-btn--wifi {
+  height: 38px;
+  background: color-mix(in srgb, var(--live) 17%, var(--bg-root));
+  border-color: color-mix(in srgb, var(--live) 45%, var(--bg-root));
+  color: var(--live);
+  font-size: var(--t-125);
+  font-weight: 600;
+}
+
+/* .btn:hover:not(:disabled) đặc hiệu hơn selector một lớp, nên phải nhắc lại
+   ở đây — nếu không nút xanh sẽ hoá xám ngay khi rê chuột. */
+.device-btn--wifi:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--live) 26%, var(--bg-root));
+  border-color: var(--live);
+  color: var(--live);
+}
+
+/* ── thẻ thiết bị ─────────────────────────────────────────────────────────── */
+/* bg-elev · bo 12 · viền border · padding 12 · gap 10 (giống hệt ở cả 02 và 07). */
+
+.device-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.device-card__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Ô 34×34 bo 10: iOS nền accent-soft + icon accent; Android đổi sang live. */
+.device-card__glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.device-card__glyph svg {
+  width: 17px;
+  height: 17px;
+}
+
+.device-card__glyph--live {
+  background: var(--live-soft);
+  color: var(--live);
+}
+
+.device-card__id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.device-card__name {
+  font-size: var(--t-13);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Phụ đề là số liệu máy (phiên bản OS, IP) → mono 10.5 text-faint. */
+.device-card__sub {
+  font-family: var(--font-mono);
+  font-size: var(--t-105);
+  letter-spacing: -0.02em;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-card__sep {
+  height: 1px;
+  flex: none;
+  background: var(--border-soft);
+}
+
+/* Hàng key → value: khoá 11px text-faint co giãn, giá trị canh phải. */
+.device-card__kv {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.device-card__kv > span:first-child {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-11);
+  color: var(--text-faint);
+}
+
+.device-card__val {
+  flex: none;
+  max-width: 62%;
+  font-family: var(--font-mono);
+  font-size: var(--t-105);
+  letter-spacing: -0.02em;
+  color: var(--text-dim);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+/* "Trạng thái adb: device" — giá trị mang nghĩa đang sống. */
+.device-card__val--live {
+  color: var(--live);
+}
+
+/* ── thẻ đường bơm Android (CÁCH GỬI VỊ TRÍ) ──────────────────────────────── */
+/*
+ * Ba thẻ loại trừ nhau, bản vẽ 07: padding 11, bo 10, gap dọc 5, gap ngang 9,
+ * radio ellipse 14×14 viền 1.5. Không có API ép mode nên đây là thẻ CHỈ ĐỌC —
+ * không đặt cursor:pointer, không hiệu ứng hover, để không hứa một cú bấm
+ * mà lõi chưa nhận.
+ */
+
+.device-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px;
+  border-radius: var(--r-md);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+
+.device-mode__radio {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;                /* canh tâm với dòng tên 12.5px */
+  border-radius: var(--r-pill);
+  border: 1.5px solid var(--border);
+  background: transparent;
+}
+
+.device-mode__body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.device-mode__head {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.device-mode__name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-125);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Mã lệnh/tên gói → mono 9.5; cắt bớt thay vì đẩy tên sang trái trong cột 328. */
+.device-mode__cmd {
+  flex: none;
+  max-width: 55%;
+  font-family: var(--font-mono);
+  font-size: var(--t-95);
+  letter-spacing: -0.02em;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.device-mode__status {
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+/* Thẻ "sẽ dùng" = thẻ khả dụng đầu tiên: nền live-soft, viền live, chữ trạng
+   thái đổi sang live, chấm radio tô đặc. */
+.device-mode.device-mode--on {
+  background: var(--live-soft);
+  border-color: var(--live);
+}
+
+.device-mode--on .device-mode__radio {
+  background: var(--live);
+  border-color: var(--live);
+}
+
+.device-mode--on .device-mode__status {
+  color: var(--live);
+}
+
+/* Đường không khả dụng — bản vẽ để opacity 0.62. */
+.device-mode.device-mode--off {
+  opacity: 0.62;
+}
+
+
+
+/* ═══ màn free (CSS dựng lại) ═══ */
+
+/* ── màn Chế độ tự do (free) ─────────────────────────────────────────────── */
+/*
+ * Số đo lấy từ design/spec/05-tu-do.md + design/05-tu-do.html (frame `ktwWR`):
+ * card padding 14 / gap 10 / bo 12, hint 10.5px/15, kbd rộng 52, joystick
+ * 240 rộng · pad 190 · núm 58 · tầm kéo 66px.
+ *
+ * Lưu ý token: trong app.css `--text-dim` bị gán lại thành #4C5563 ở khối
+ * alias, nên chữ mà bản vẽ ghi `text-dim` (#97A1B0) ở đây dùng `--text-3`,
+ * còn `text-faint` (#67707E) dùng `--text-faint`.
+ */
+
+/* Thẻ trong panel. Bản vẽ tô card `bg-elev`, nhưng .panel của app.css đã là
+   bg-elev — dùng nấc kế tiếp (--surface-3) như .support-card để thẻ còn nổi. */
+.free-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+}
+
+/* "VỊ TRÍ HIỆN TẠI" — 9px/700, letter-spacing 1px ⇒ 0.11em. */
+.free-card__label {
+  margin: 0;
+  font-size: var(--t-9);
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* Toạ độ 17px — không có nấc 17 trong thang --t-*, ghi thẳng như .sim-speed-value. */
+.free-coord {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* Dòng "Gần: …" — icon map-pin 12px + chữ 11px, cắt đuôi khi tên dài. */
+.free-near {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  min-width: 0;
+  font-size: var(--t-11);
+  color: var(--text-3);
+}
+
+.free-near svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--text-faint);
+}
+
+.free-near > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Hint dưới segment / ô nhảy tới — 10.5px, cao dòng 15. */
+.free-hint {
+  margin: 0;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+/* Trạng thái phiên + quãng đường (khối thêm ngoài bản vẽ, theo đính chính §4). */
+.free-status {
+  margin: 0;
+  font-size: var(--t-115);
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* Không đặt `display` ở đây: thuộc tính [hidden] của JS phải còn tác dụng. */
+.free-trip {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-105);
+  letter-spacing: -0.02em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Nhãn "NHIỄU GPS" — hàng tự dựng, 10px/700, letter-spacing 1.4px ⇒ 0.14em. */
+.free-noise-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-10);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+/* ── phím tắt ────────────────────────────────────────────────────────────── */
+
+.free-keys {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.free-key-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 19px;
+}
+
+/* Bổ sung cho .kbd: khung rộng cố định 52 để cột mô tả thẳng hàng. */
+.free-kbd {
+  width: 52px;
+  text-align: center;
+  border-radius: 6px;
+  font-size: var(--t-10);
+  color: var(--text-3);
+}
+
+.free-key-desc {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-115);
+  color: var(--text-3);
+}
+
+/* ── joystick nổi trên map ───────────────────────────────────────────────── */
+/*
+ * Bản vẽ: 240×270, bo 18, padding 16, gap 12, cách phải 20 / cách đáy 40.
+ * .floater lo nền kính + viền + shadow, ở đây chỉ đặt vị trí và hình.
+ */
+.free-joy {
+  right: 20px;
+  bottom: 40px;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 18px;
+  transition: opacity 160ms var(--ease);
+}
+
+/* Ngoài phiên (idle/stopping/…) joystick mờ và không bấm được.
+   Viết bằng [class~=] để không sinh thêm tên class ngoài danh sách. */
+.free-joy[class~='free-joy--off'] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* "ĐI BỘ TỰ DO" — 9.5px/700, letter-spacing 1.2px ⇒ 0.13em, đổi theo profile. */
+.free-joy__title {
+  margin: 0;
+  font-size: var(--t-95);
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* Pad 190×190: nền ellipse (#0C1219 ≈ --map-water) + vành trong 146×146. */
+.free-joy__pad {
+  position: relative;
+  width: 190px;
+  height: 190px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--map-water);
+  border: 1px solid var(--border);
+  touch-action: none;
+  cursor: grab;
+}
+
+.free-joy__pad::before {
+  content: '';
+  position: absolute;
+  inset: 22px;
+  border-radius: var(--r-pill);
+  /* mép giới hạn kéo, bản vẽ #212A38 — pha từ hai token viền sẵn có. */
+  border: 1px solid color-mix(in srgb, var(--border) 60%, var(--border-soft));
+}
+
+/* 4 mũi chevron 16px, cách mép 10px. DOM dùng chung icon chevron-down nên
+   mỗi hướng xoay một góc; dùng `rotate:` riêng để chừa `translate:` cho JS. */
+.free-joy__chev {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  color: var(--text-faint);
+  pointer-events: none;
+}
+
+.free-joy__chev svg {
+  width: 16px;
+  height: 16px;
+}
+
+.free-joy__chev--n {
+  top: 10px;
+  left: calc(50% - 8px);
+  rotate: 180deg;
+}
+
+.free-joy__chev--e {
+  top: calc(50% - 8px);
+  right: 10px;
+  rotate: -90deg;
+}
+
+.free-joy__chev--s {
+  bottom: 10px;
+  left: calc(50% - 8px);
+}
+
+.free-joy__chev--w {
+  top: calc(50% - 8px);
+  left: 10px;
+  rotate: 90deg;
+}
+
+/* Núm 58×58 đặt đúng tâm pad bằng left/top — JS ghi `style.translate` để đẩy
+   núm theo vector, nên translate KHÔNG được dùng cho việc canh giữa. */
+.free-joy__knob {
+  position: absolute;
+  left: calc(50% - 29px);
+  top: calc(50% - 29px);
+  width: 58px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  border: 2px solid color-mix(in srgb, var(--accent) 65%, #fff);
+  box-shadow: var(--shadow-glow);
+  color: var(--text);
+  cursor: grab;
+  transition: translate 180ms var(--ease);
+}
+
+.free-joy__knob svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Đang kéo tay: bỏ transition kẻo núm chạy trễ sau con trỏ. */
+.free-joy__knob[class~='free-joy__knob--live'] {
+  transition: none;
+  cursor: grabbing;
+}
+
+.free-joy__hint {
+  margin: 0;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .free-joy,
+  .free-joy__knob {
+    transition: none;
+  }
+}
+
+
+
+/* ═══ màn library (CSS dựng lại) ═══ */
+
+/* ── màn Thư viện (library) ──────────────────────────────────────────────── */
+/*
+ * Số đo lấy từ design/spec/03-thu-vien.md + design/03-thu-vien.html:
+ * chip vùng padding [5,9] gap 5 bo 99 (nhãn 11/500, số mono 9.5), PlaceRow
+ * padding [8,10] bo 9, TourCard gap 8, nút "Lưu vị trí" nền bg-elev viền
+ * border với sao màu warn. Cột panel 368 (nội dung 328) nên mọi thứ ở đây
+ * đều co giãn theo chiều ngang, không có bề rộng cứng.
+ *
+ * Chỉ các class riêng của màn; .btn/.chip/.place-row/.tour-card/.section-label
+ * /.stack-list dùng lại nguyên bản của app.css, ở đây chỉ chỉnh phần bản vẽ
+ * quy định khác (nền nút phụ, gap danh sách tuyến, cỡ icon sao/chevron).
+ */
+
+.library-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Hàng đầu panel body: dòng tóm tắt + 2 icon (lọc yêu thích, menu tràn).
+   Bản vẽ đặt chúng ở Panel Header, nhưng vùng đó thuộc shell. */
+.library-head {
+  gap: 10px;
+  min-height: 32px;
+}
+
+/* "320 địa điểm · 12 tuyến · 5 yêu thích" — 11px text-faint như phụ đề vẽ. */
+.library-head__meta {
+  min-width: 0;
+  font-size: var(--t-11);
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Nút sao lọc "chỉ Yêu thích": bật thì vàng như sao đã yêu thích trên PlaceRow,
+   không dùng màu accent mặc định của .icon-btn[aria-pressed] để hai nghĩa
+   (đang chọn / đang lọc yêu thích) không lẫn vào nhau. */
+.library-favfilter {
+  flex: none;
+}
+
+.library-favfilter[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+/* Nút "Tới" cạnh ô tìm: fontSize 12.5, padding ngang 13 (bản vẽ). */
+.library-go {
+  flex: none;
+  padding: 0 13px;
+  font-size: var(--t-125);
+}
+
+/* 7 chip vùng — bản vẽ xếp 2 hàng (gap dọc 7, gap ngang 6); ở đây để tự xuống
+   dòng theo bề rộng panel thay vì chia hàng cứng. */
+.library-chips {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 7px;
+  column-gap: 6px;
+}
+
+/* Vẽ thủ công, KHÔNG phải .chip: chip vùng có thêm ô số đếm font-mono 9.5 mà
+   .chip không có (spec §3 + ghi chú cho implementer). */
+.library-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: var(--r-pill);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  white-space: nowrap;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+
+.library-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.library-chip[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.library-chip__label {
+  font-family: var(--font-ui);
+  font-size: var(--t-11);
+  font-weight: 500;
+}
+
+/* Số đếm là số liệu → font-mono, tabular để 7 chip không nhảy khi đổi vùng. */
+.library-chip__count {
+  font-family: var(--font-mono);
+  font-size: var(--t-95);
+  letter-spacing: -0.02em;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* #D5E1FF của bản vẽ không có token — pha accent vào text để vẫn trong hệ màu. */
+.library-chip[aria-pressed='true'] .library-chip__count {
+  color: color-mix(in srgb, var(--accent) 15%, var(--text));
+}
+
+/* Danh sách địa điểm cuộn trong chỗ của nó (320 điểm trong panel 368): bản vẽ
+   hé đúng 5 hàng 46px + gap 4 của .stack-list ≈ 250px. */
+.library-list {
+  max-height: 250px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+  margin-right: -2px;
+}
+
+/* Sao trên mỗi PlaceRow. Sprite icon chỉ có nét (stroke), nên "đã yêu thích"
+   báo bằng màu warn chứ không phải tô đặc. */
+.library-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  transition: color 120ms var(--ease), background 120ms var(--ease);
+}
+
+.library-star svg {
+  width: 15px;
+  height: 15px;
+}
+
+.library-star:hover {
+  background: var(--bg-elev-2);
+  color: var(--warn);
+}
+
+.library-star[aria-pressed='true'] {
+  color: var(--warn);
+}
+
+/* Thẻ tuyến cách nhau 8 (bản vẽ), rộng hơn gap 4 mặc định của .stack-list. */
+.library-tours {
+  gap: 8px;
+}
+
+/* Chevron góc phải TourCard: 15px, text-faint; thẻ đang chọn thì sang accent. */
+.library-tour__chev {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-faint);
+}
+
+.library-tour__chev svg {
+  width: 15px;
+  height: 15px;
+}
+
+.tour-card[aria-selected='true'] .library-tour__chev {
+  color: var(--accent);
+}
+
+/* Thanh "Nạp tuyến" — không có trong bản vẽ (đính chính §4: chỉ nút rõ ràng
+   mới được thay tuyến), nên dựng như một khay dưới danh sách thẻ. */
+.library-tourbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-soft);
+}
+
+.library-load {
+  flex: none;
+  padding: 0 12px;
+  font-size: var(--t-115);
+}
+
+/* Câu giải thích hậu quả của nút (thay tuyến / đang chạy) — 10.5 text-faint. */
+.library-tourbar__hint {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-105);
+  line-height: 1.35;
+  color: var(--text-faint);
+}
+
+/* Nút phụ toàn chiều ngang: nền bg-elev + viền border, chữ text-dim, sao warn. */
+.library-save {
+  background: var(--bg-elev);
+  border-color: var(--border);
+  color: var(--text-dim);
+}
+
+.library-save .btn__icon {
+  width: 14px;
+  height: 14px;
+  color: var(--warn);
+}
+
+
+
+/* ═══ màn route (CSS dựng lại) ═══ */
+
+/* ── màn Tuyến (route) ───────────────────────────────────────────────────── */
+/*
+ * Spec 01 · Chạy tuyến. Panel body của shell đã lo padding [18,20] và gap 16
+ * giữa các nhóm, nên màn này chỉ dựng lại cùng nhịp cho cây con của mình và
+ * để .section / .btn / .select / .waypoint-row của app.css nguyên vẹn.
+ *
+ * Cột nội dung là 328px (368 trừ hai lề 20) — mọi số ngang dưới đây được tính
+ * trong khung đó: hai nút cạnh nhau = (328 − 8) / 2 = 160.
+ */
+
+.route-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── 0. hàng đầu: dòng trạng thái + undo / redo / menu ────────────────────── */
+/*
+ * Bản vẽ đặt ba icon này trong panel header, nhưng header thuộc shell nên
+ * chúng nằm ở hàng đầu của body. Dòng phụ 11px `text-faint` là chuỗi
+ * "Xuyên Việt đầy đủ · 320 điểm · đã bám đường thật" trong spec §0.
+ */
+.route-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.route-head__meta {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-11);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Nút icon trần 28×28 — nhẹ hơn .icon-btn (32px, có viền) vì ba nút này đứng
+   cạnh một dòng chữ chứ không phải trong thanh công cụ. */
+.route-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--r);
+  color: var(--text-faint);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.route-tool:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.route-tool:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.route-tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ── 1. card tóm tắt tuyến ───────────────────────────────────────────────── */
+/*
+ * Spec vẽ card `fill: bg-elev`, nhưng .panel của app.css ĐÃ là bg-elev, nên
+ * card dùng nấc kế tiếp (--surface-3) đúng như ghi chú ở .support-card —
+ * nếu không thì card chỉ còn cái viền.
+ */
+.route-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+
+/* Ba metric chia đều: minmax(0,1fr) để value mono `white-space: nowrap` không
+   kéo giãn cột 300px bên trong card. */
+.route-card__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Hàng 2 của card: icon `database` 12px + câu trạng thái 10.5px. */
+.route-card__note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+.route-card__note svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--text-dim-2);
+}
+
+/* Đã bám đường & lưu đệm — bản vẽ tô icon `database` màu live. */
+.route-card__note--live {
+  color: var(--text-3);
+}
+
+.route-card__note--live svg {
+  color: var(--live);
+}
+
+/* ── hai nút cạnh nhau (160 + 8 + 160 = 328) ─────────────────────────────── */
+/*
+ * Dùng cho cả cặp "Tải tuyến / Xoá tour" lẫn khối 2×2 "Nhập / Xuất / Dán /
+ * Xoá" — cùng một lưới, khác số con.
+ */
+.route-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* ── 3. checkbox tuỳ chọn tuyến ──────────────────────────────────────────── */
+/*
+ * .check-row của app.css là hàng chẩn đoán CHỈ ĐỌC (pass/warn/fail), không có
+ * input — nên tuỳ chọn bấm được ở màn này là một component riêng: ô 17×17
+ * radius 5, gap 10, nhãn 12.5px, đúng bản vẽ.
+ */
+.route-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+/* Input thật vẫn nằm trong DOM để bàn phím và sự kiện `change` hoạt động;
+   chỉ phần hiển thị bị thay bằng .route-check__box. */
+.route-check__input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.route-check__box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  border: 1.5px solid var(--line);
+  /* Tick luôn có trong DOM, chỉ trong suốt khi chưa tick — đổi màu rẻ hơn và
+     không làm ô nhấp nháy kích thước như display:none. */
+  color: transparent;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+
+.route-check__box svg {
+  width: 12px;
+  height: 12px;
+}
+
+.route-check__input:checked + .route-check__box {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text);
+}
+
+/* Ô input rộng 0 nên vòng focus của :focus-visible không thấy được — chuyển
+   nó sang ô vuông đứng cạnh. */
+.route-check__input:focus-visible + .route-check__box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.route-check__input:disabled + .route-check__box {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.route-check__label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-125);
+  color: var(--text-3);
+}
+
+.route-check__input:checked ~ .route-check__label {
+  color: var(--text);
+}
+
+/* ── tiến độ bám đường (OSRM) ────────────────────────────────────────────── */
+
+.route-snap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-snap__text {
+  font-size: var(--t-10);
+  color: var(--text-faint);
+  /* "3/12 chặng" đếm lên liên tục; tabular-nums giữ dòng không giật. */
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 4. cửa sổ 5 waypoint ────────────────────────────────────────────────── */
+
+/* "⋯ 168 điểm đã đi qua" / "⋯ còn 147 điểm phía sau". */
+.route-gap {
+  margin: 0;
+  font-size: var(--t-105);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Nút x xoá một điểm. Vùng bấm 20×20 để ngón tay/chuột không trượt vào row
+   (click vào row là "đưa bản đồ tới điểm này"). */
+.route-wp-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  transition: background 110ms var(--ease), color 110ms var(--ease);
+}
+
+.route-wp-x:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.route-wp-x svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Điểm "đang tới" — bản vẽ dùng #241D12 / #5C4620 / #3B2B12, không có token;
+   cả ba là màu `route` pha loãng trên nền bg-root, nên viết bằng color-mix
+   thay vì thêm ba hex mới. Selector ghép .waypoint-row.route-wp--current để
+   thắng .waypoint-row:hover mà không sửa chính component đó. */
+.waypoint-row.route-wp--current {
+  background: color-mix(in srgb, var(--route) 10%, var(--bg-root));
+  border-color: color-mix(in srgb, var(--route) 35%, var(--bg-root));
+}
+
+.route-wp--current .waypoint-row__index {
+  background: color-mix(in srgb, var(--route) 20%, var(--bg-root));
+  color: var(--route);
+}
+
+.route-wp--current .waypoint-row__grip {
+  color: var(--route);
+}
+
+.route-wp--current .waypoint-row__coord {
+  color: var(--text);
+}
+
+.route-wp--current .waypoint-row__note {
+  color: var(--route);
+}
+
+/* Đích thả khi kéo grip đổi thứ tự. Dùng box-shadow inset chứ không đổi
+   border/background, vì con trỏ đang ở trên row nên :hover cũng đang bật. */
+.route-drop {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+
+
+/* ═══ màn wizard (CSS dựng lại) ═══ */
+
+/* ── màn Thiết lập lần đầu (wizard) ──────────────────────────────────────── */
+/*
+ * Màn fullscreen (body.is-fullscreen): .panel trải hết khung, .panel__head ẩn,
+ * .panel__body padding 0 — nên .wizard-shell tự chịu trách nhiệm toàn bộ khung.
+ * Số đo lấy từ design/spec/08: frame 1600×1000, cột trái 480, cột phải 1120
+ * (padding [64, 80]), khối nội dung 820 canh giữa theo chiều dọc.
+ *
+ * Lưu ý màu: spec gọi "text-dim" là #97A1B0 và "text-faint" là #67707E, nhưng
+ * trong app.css --text-dim đã bị gán lại thành #4C5563. Nên ở đây dùng
+ * var(--text-3) cho "text-dim" của spec, var(--text-muted) cho "text-faint",
+ * và var(--text-dim) chỉ cho đúng chỗ spec ghi #4C5563 (dòng chân rail).
+ */
+
+.wizard-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-root);
+}
+
+/* ── cột trái: rail tiến trình ───────────────────────────────────────────── */
+
+/* Gradient 200° #131C2C → #0A0C0F của spec, dựng lại bằng token: một chút
+   accent hoà vào nền gốc thay cho hex mới. */
+.wizard-rail {
+  position: relative;
+  flex: none;
+  width: min(480px, 36%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+  padding: clamp(32px, 5.6vh, 56px) clamp(24px, 3vw, 48px);
+  overflow: hidden;
+  background: linear-gradient(
+    200deg,
+    color-mix(in srgb, var(--accent) 10%, var(--bg-root)) 0%,
+    var(--bg-root) 100%
+  );
+  border-right: 1px solid var(--line-soft);
+}
+
+/* Bóng Việt Nam: thuần trang trí, nằm dưới mọi nội dung (x=150, y=230, 300×636). */
+.wizard-vn {
+  position: absolute;
+  left: 150px;
+  top: 230px;
+  width: 300px;
+  height: 636px;
+  z-index: 0;
+  fill: color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+}
+
+.wizard-brand {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+
+.wizard-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: var(--r-lg);
+  background: var(--grad-brand);
+  color: var(--bg-root);
+}
+
+.wizard-logo svg {
+  width: 19px;
+  height: 19px;
+}
+
+.wizard-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wizard-brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.wizard-brand-ver {
+  font-size: var(--t-105);
+  font-weight: 400;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.wizard-rail-head {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wizard-rail-title {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.wizard-rail-sub {
+  margin: 0;
+  font-size: var(--t-13);
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* ── stepper dọc 4 bước ──────────────────────────────────────────────────── */
+
+.wizard-steps {
+  position: relative;
+  z-index: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wizard-step {
+  display: flex;
+  align-items: stretch;
+  gap: 14px;
+}
+
+.wizard-step-track {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 28px;
+  flex: none;
+}
+
+.wizard-step-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: transparent;
+  border: 1.5px solid var(--line);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--t-14);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.wizard-step-dot svg {
+  width: 14px;
+  height: 14px;
+}
+
+.wizard-step-line {
+  width: 2px;
+  flex: 1;
+  min-height: 38px;
+  margin: 4px 0;
+  border-radius: var(--r-pill);
+  background: var(--line-soft);
+}
+
+/* Bước cuối không có đường nối (spec §3). */
+.wizard-step:last-child .wizard-step-line {
+  display: none;
+}
+
+.wizard-step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 3px 0 24px;
+}
+
+.wizard-step:last-child .wizard-step-text {
+  padding-bottom: 0;
+}
+
+.wizard-step-title {
+  font-size: var(--t-135);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.wizard-step-sub {
+  font-size: var(--t-11);
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.wizard-step--done .wizard-step-dot {
+  background: var(--live);
+  border-color: transparent;
+  color: var(--live-bg-deep);
+}
+
+.wizard-step--done .wizard-step-line {
+  background: color-mix(in srgb, var(--live) 45%, var(--bg-root));
+}
+
+.wizard-step--done .wizard-step-title {
+  color: var(--text);
+}
+
+.wizard-step--current .wizard-step-dot {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--bg-root);
+}
+
+.wizard-step--current .wizard-step-title {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.wizard-rail-foot {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-size: var(--t-11);
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+/* ── cột phải: nội dung bước ─────────────────────────────────────────────── */
+
+.wizard-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: clamp(28px, 6.4vh, 64px) clamp(24px, 5vw, 80px);
+}
+
+.wizard-content {
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 820px;
+  overflow-y: auto;
+}
+
+.wizard-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 26px;
+}
+
+.wizard-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 5px 11px;
+  border-radius: var(--r-pill);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: var(--t-10);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+.wizard-head {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.wizard-title {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: var(--text);
+}
+
+.wizard-desc {
+  margin: 0;
+  max-width: 64ch;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.wizard-pane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+}
+
+/* ── bước 1: chọn nền tảng ───────────────────────────────────────────────── */
+
+.wizard-plats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.wizard-plat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 18px;
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-align: left;
+  transition: background 130ms var(--ease), border-color 130ms var(--ease);
+}
+
+.wizard-plat:hover {
+  background: var(--surface-3);
+  border-color: var(--line-strong);
+}
+
+.wizard-plat[aria-selected='true'] {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+
+.wizard-plat svg {
+  width: 22px;
+  height: 22px;
+  color: var(--text-3);
+}
+
+.wizard-plat[aria-selected='true'] svg {
+  color: var(--accent);
+}
+
+.wizard-plat-name {
+  font-size: var(--t-15);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.wizard-plat-sub {
+  font-size: var(--t-115);
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* ── bước 2: ba thẻ việc cần làm ─────────────────────────────────────────── */
+
+/* Bọc ngoài ba thẻ (class gán bằng JS, không có trong template chuỗi). */
+.wizard-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wizard-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 18px;
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.wizard-task--done {
+  border-color: color-mix(in srgb, var(--live) 30%, var(--line));
+}
+
+.wizard-task-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 11px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--t-14);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.wizard-task--done .wizard-task-num {
+  background: var(--live-bg);
+  color: var(--live);
+}
+
+.wizard-task-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.wizard-task-title {
+  font-size: var(--t-15);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.wizard-task-desc {
+  font-size: var(--t-125);
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.wizard-task-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding-top: 4px;
+}
+
+/* Ô lệnh của thẻ 2 — nền lõm bg-root, chữ mono xanh nhạt. */
+.wizard-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 7px 11px;
+  border-radius: var(--r);
+  background: var(--field);
+  border: 1px solid var(--line-soft);
+}
+
+.wizard-cmd svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.wizard-cmd-text {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--t-115);
+  letter-spacing: -0.02em;
+  color: color-mix(in srgb, var(--live) 45%, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: text;
+}
+
+.wizard-cmd-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text-muted);
+  transition: color 120ms var(--ease);
+}
+
+.wizard-cmd-copy:hover {
+  color: var(--text);
+}
+
+/* Banner "Đang thấy" — trung tính khi chưa thấy máy, xanh live khi đã thấy. */
+.wizard-seen {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-4);
+  border: 1px solid var(--line);
+}
+
+.wizard-seen--live {
+  background: var(--live-bg);
+  border-color: color-mix(in srgb, var(--live) 35%, transparent);
+}
+
+.wizard-seen-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--text-dim);
+}
+
+.wizard-seen--live .wizard-seen-dot {
+  background: var(--live);
+}
+
+.wizard-seen-text {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-125);
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.wizard-seen--live .wizard-seen-text {
+  color: color-mix(in srgb, var(--live) 35%, var(--text));
+}
+
+.wizard-seen-link {
+  flex: none;
+  font-size: var(--t-12);
+  font-weight: 600;
+  color: var(--accent);
+  transition: color 120ms var(--ease);
+}
+
+.wizard-seen-link:hover {
+  text-decoration: underline;
+}
+
+.wizard-seen--live .wizard-seen-link {
+  color: var(--live);
+}
+
+/* ── bước 3 và 4 (bọc ngoài, class gán bằng JS) ──────────────────────────── */
+
+.wizard-tours {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 12px;
+}
+
+.wizard-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wizard-run-note {
+  margin: 0;
+  font-size: var(--t-115);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+/* ── chân trang của cột phải ─────────────────────────────────────────────── */
+
+.wizard-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  max-width: 820px;
+  margin-top: 26px;
+}
+
+.wizard-skip {
+  flex: none;
+  padding: 0 2px;
+  font-size: var(--t-125);
+  font-weight: 500;
+  color: var(--text-muted);
+  transition: color 120ms var(--ease);
+}
+
+.wizard-skip:hover {
+  color: var(--text);
+}
+
+/* ── cửa sổ hẹp ──────────────────────────────────────────────────────────── */
+/* Dưới 1100px thì bóng Việt Nam và tiêu đề 27px làm rail chật; thu lại. */
+
+@media (max-width: 1100px) {
+  .wizard-vn {
+    display: none;
+  }
+  .wizard-rail {
+    width: min(320px, 34%);
+    gap: 26px;
+  }
+  .wizard-rail-title {
+    font-size: 21px;
+  }
+  .wizard-title {
+    font-size: 26px;
+  }
+  .wizard-step-text {
+    padding-bottom: 18px;
+  }
+}
+
+
+
+/* ═══ màn free (CSS bổ sung sau vòng sửa) ═══ */
+
+/* ── màn 05 · tự do: nhường góc dưới–phải cho joystick ───────────────────── */
+/*
+ * .free-joy đứng ở right 20 / bottom 40 (bản vẽ 240×270) — đúng chỗ
+ * .floater--br.legend đang chiếm ở bottom 20, nên hai thẻ chồng nhau suốt thời
+ * gian ở màn tự do. Spec 05 không vẽ chú giải trên màn này; free.js gắn
+ * .free-mode-on lên <body> khi dựng joystick và gỡ ở unmount. Class chỉ đặt
+ * bằng classList (không nằm trong class="…") nên danh sách class của màn
+ * không đổi.
+ */
+body.free-mode-on .legend {
+  display: none;
+}
+
+
+/* ═══ màn library (CSS bổ sung sau vòng sửa) ═══ */
+
+/* ── màn Thư viện: lớp chấm địa điểm trên bản đồ ─────────────────────────── */
+/* Bản vẽ 03 §Bản đồ: 135 ellipse 5×5 màu #4FC3F7B0 — tức var(--cyan) ở 69%.
+   map.js dựng bản đồ với preferCanvas: canvas không đọc được biến CSS, nên lớp
+   này có renderer SVG riêng và màu nằm ở đây, cùng chỗ với mọi token khác.
+   Leaflet ghi fill/stroke bằng presentation attribute, mà attribute thua mọi
+   khai báo CSS — nên ba dòng dưới thắng, không cần !important. */
+.library-dot {
+  fill: var(--cyan);
+  fill-opacity: 0.69;
+  stroke: none;
+  pointer-events: none;
+}
+
+/* Nút lọc "chỉ Yêu thích" chỉ tác động lên danh sách địa điểm; ở tab Tuyến và
+   Yêu thích nó bị disabled, và phải trông như bị disabled. */
+.library-favfilter:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+
+/* ═══ màn route (CSS bổ sung sau vòng sửa) ═══ */
+
+/* ── màn Tuyến (route) ───────────────────────────────────────────────────── */
+/*
+ * Spec 01 · Chạy tuyến. Panel body của shell đã lo padding [18,20] và gap 16
+ * giữa các nhóm, nên màn này chỉ dựng lại cùng nhịp cho cây con của mình và
+ * để .section / .btn / .select / .waypoint-row của app.css nguyên vẹn.
+ *
+ * Cột nội dung là 328px (368 trừ hai lề 20) — mọi số ngang dưới đây được tính
+ * trong khung đó: hai nút cạnh nhau = (328 − 8) / 2 = 160.
+ */
+
+.route-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── 0. hàng đầu: dòng trạng thái + undo / redo / menu ────────────────────── */
+/*
+ * Bản vẽ đặt ba icon này trong panel header, nhưng header thuộc shell nên
+ * chúng nằm ở hàng đầu của body. Dòng phụ 11px `text-faint` là chuỗi
+ * "Xuyên Việt đầy đủ · 320 điểm · đã bám đường thật" trong spec §0.
+ */
+.route-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.route-head__meta {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-11);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Nút icon trần 28×28 — nhẹ hơn .icon-btn (32px, có viền) vì ba nút này đứng
+   cạnh một dòng chữ chứ không phải trong thanh công cụ. */
+.route-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: var(--r);
+  color: var(--text-faint);
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.route-tool:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.route-tool:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.route-tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* ── 1. card tóm tắt tuyến ───────────────────────────────────────────────── */
+/*
+ * Spec vẽ card `fill: bg-elev`, nhưng .panel của app.css ĐÃ là bg-elev, nên
+ * card dùng nấc kế tiếp (--surface-3) đúng như ghi chú ở .support-card —
+ * nếu không thì card chỉ còn cái viền.
+ */
+.route-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+
+/* Ba metric chia đều: minmax(0,1fr) để value mono `white-space: nowrap` không
+   kéo giãn cột 300px bên trong card. */
+.route-card__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Hàng 2 của card: icon `database` 12px + câu trạng thái 10.5px. */
+.route-card__note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--t-105);
+  line-height: 1.4;
+  color: var(--text-faint);
+}
+
+.route-card__note svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--text-dim-2);
+}
+
+/* Đã bám đường & lưu đệm — bản vẽ tô icon `database` màu live. */
+.route-card__note--live {
+  color: var(--text-3);
+}
+
+.route-card__note--live svg {
+  color: var(--live);
+}
+
+/* ── hai nút cạnh nhau (160 + 8 + 160 = 328) ─────────────────────────────── */
+/*
+ * Dùng cho cả cặp "Tải tuyến / Xoá tour" lẫn khối 2×2 "Nhập / Xuất / Dán /
+ * Xoá" — cùng một lưới, khác số con.
+ */
+.route-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* ── 3. checkbox tuỳ chọn tuyến ──────────────────────────────────────────── */
+/*
+ * .check-row của app.css là hàng chẩn đoán CHỈ ĐỌC (pass/warn/fail), không có
+ * input — nên tuỳ chọn bấm được ở màn này là một component riêng: ô 17×17
+ * radius 5, gap 10, nhãn 12.5px, đúng bản vẽ.
+ */
+.route-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+/* Input thật vẫn nằm trong DOM để bàn phím và sự kiện `change` hoạt động;
+   chỉ phần hiển thị bị thay bằng .route-check__box. */
+.route-check__input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.route-check__box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  border: 1.5px solid var(--line);
+  /* Tick luôn có trong DOM, chỉ trong suốt khi chưa tick — đổi màu rẻ hơn và
+     không làm ô nhấp nháy kích thước như display:none. */
+  color: transparent;
+  transition: background 120ms var(--ease), border-color 120ms var(--ease),
+    color 120ms var(--ease);
+}
+
+.route-check__box svg {
+  width: 12px;
+  height: 12px;
+}
+
+.route-check__input:checked + .route-check__box {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--text);
+}
+
+/* Ô input rộng 0 nên vòng focus của :focus-visible không thấy được — chuyển
+   nó sang ô vuông đứng cạnh. */
+.route-check__input:focus-visible + .route-check__box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.route-check__input:disabled + .route-check__box {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.route-check__label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-125);
+  color: var(--text-3);
+}
+
+.route-check__input:checked ~ .route-check__label {
+  color: var(--text);
+}
+
+/* ── tiến độ bám đường (OSRM) ────────────────────────────────────────────── */
+
+.route-snap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.route-snap__text {
+  font-size: var(--t-10);
+  color: var(--text-faint);
+  /* "3/12 chặng" đếm lên liên tục; tabular-nums giữ dòng không giật. */
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 4. cửa sổ 5 waypoint ────────────────────────────────────────────────── */
+
+/* "⋯ 168 điểm đã đi qua" / "⋯ còn 147 điểm phía sau". */
+.route-gap {
+  margin: 0;
+  font-size: var(--t-105);
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Nút x xoá một điểm. Vùng bấm 20×20 để ngón tay/chuột không trượt vào row
+   (click vào row là "đưa bản đồ tới điểm này"). */
+.route-wp-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: var(--r-sm);
+  color: var(--text-faint);
+  transition: background 110ms var(--ease), color 110ms var(--ease);
+}
+
+.route-wp-x:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.route-wp-x svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Điểm "đang tới" — bản vẽ dùng #241D12 / #5C4620 / #3B2B12, không có token;
+   cả ba là màu `route` pha loãng trên nền bg-root, nên viết bằng color-mix
+   thay vì thêm ba hex mới. Selector ghép .waypoint-row.route-wp--current để
+   thắng .waypoint-row:hover mà không sửa chính component đó. */
+.waypoint-row.route-wp--current {
+  background: color-mix(in srgb, var(--route) 10%, var(--bg-root));
+  border-color: color-mix(in srgb, var(--route) 35%, var(--bg-root));
+}
+
+.route-wp--current .waypoint-row__index {
+  background: color-mix(in srgb, var(--route) 20%, var(--bg-root));
+  color: var(--route);
+}
+
+.route-wp--current .waypoint-row__grip {
+  color: var(--route);
+}
+
+.route-wp--current .waypoint-row__coord {
+  color: var(--text);
+}
+
+.route-wp--current .waypoint-row__note {
+  color: var(--route);
+}
+
+/* Đích thả khi kéo grip đổi thứ tự. Dùng box-shadow inset chứ không đổi
+   border/background, vì con trỏ đang ở trên row nên :hover cũng đang bật. */
+.route-drop {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+
+/* ═══ bổ sung sau vòng tái thẩm định ═══ */
+
+/*
+ * Chấm địa điểm trên bản đồ của màn Thư viện. Class này CHỈ được gán qua
+ * option `className` của L.circleMarker (library.js) nên test class-exists
+ * không bảo vệ được nó — thiếu rule là 135 chấm rơi về style mặc định của
+ * Leaflet (#3388ff, viền dày) và lẫn màu với đường tuyến. Chấm là SVG path:
+ * nhận fill/stroke, không nhận background/color.
+ */
+.library-dot {
+  fill: var(--cyan);
+  fill-opacity: 0.55;
+  stroke: none;
+}
+
+/*
+ * icon-btn bị disable phải NHÌN như bị disable. .btn/.segment/.select đều đã
+ * có rule :disabled riêng, icon-btn thì chưa — nút lọc yêu thích ở màn Thư
+ * viện disable theo tab nhưng vẫn giữ nguyên tương phản và vẫn ăn :hover,
+ * trông y hệt một nút bấm được.
+ */
+.icon-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+
+/* ═══ tìm nhanh: danh sách kết quả thả dưới ô Ctrl K ═══ */
+
+.quick-search__list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  max-height: 320px;
+  overflow-y: auto;
+  /* .floater đứng ở z-index 400; danh sách phải nổi trên HUD lẫn chú giải. */
+  z-index: 500;
+}
+
+.quick-search__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-md);
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.quick-search__item:hover {
+  background: var(--bg-elev-2);
+}
+
+.quick-search__name {
+  font-size: var(--t-11);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.quick-search__meta {
+  font-size: var(--t-10);
+  color: var(--text-faint);
+}
+
+.quick-search__empty {
+  padding: 10px;
+  font-size: var(--t-105);
+  color: var(--text-faint);
+}

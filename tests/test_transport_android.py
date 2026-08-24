@@ -79,9 +79,12 @@ def test_no_shell_injection_in_serial(monkeypatch):
 
     class R:
         returncode = 0
+        stdout = ""
+        stderr = ""
 
     def fake_run(cmd, *a, **k):
         captured["cmd"] = cmd
+        captured["kwargs"] = k
         return R()
 
     monkeypatch.setattr(mod.subprocess, "run", fake_run)
@@ -89,11 +92,100 @@ def test_no_shell_injection_in_serial(monkeypatch):
     t._forward()
     assert isinstance(captured["cmd"], list)          # argv, not a string
     assert "evil; rm -rf /" in captured["cmd"]         # passed verbatim as one arg
-    assert k_shell_false(fake_run) or True             # shell defaults to False
+    # The assertion that used to live here was `assert k_shell_false(fake_run)
+    # or True`, where the helper returned a bare True — so the security
+    # property this test is named for was never checked at all.
+    assert captured["kwargs"].get("shell", False) is False
 
 
-def k_shell_false(_):
-    return True
+def test_no_subprocess_call_anywhere_uses_a_shell(monkeypatch):
+    """
+    Sweep every command path, not just `_forward`.
+
+    `shell=True` on any one of them would turn a device serial — an
+    attacker-influenced string on a shared machine — into arbitrary command
+    execution. Checking one call site leaves the other twenty unguarded.
+    """
+    import core.transport.android_adb as mod
+    calls = []
+
+    class R:
+        returncode = 0
+        stdout = "List of devices attached\n"
+        stderr = ""
+
+    def fake_run(cmd, *a, **k):
+        calls.append((cmd, k))
+        return R()
+
+    class FakePopen:
+        def __init__(self, cmd, *a, **k):
+            calls.append((cmd, k))
+            self.stdin = None
+        def poll(self):
+            return None
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(mod.subprocess, "Popen", FakePopen)
+
+    t = AndroidTransport(device_serial="evil; rm -rf / #")
+    t.list_devices()
+    t._forward()
+    t._remove_forward()
+    t._companion_installed()
+    t._try_emu()
+    t._enable_location()
+    t._open_shell()
+    t._send_emu(10.0, 106.0, 5.0, 1.0)
+    t._providers = ["gps"]
+    t._send_cmd_oneshot(10.0, 106.0, 5.0)
+    t.disconnect()
+
+    assert calls, "the sweep did not actually exercise any command"
+    for cmd, kwargs in calls:
+        assert kwargs.get("shell", False) is False, f"shell=True on {cmd}"
+        assert isinstance(cmd, list), f"command must be argv, got {cmd!r}"
+        assert all(isinstance(part, str) for part in cmd), \
+            f"every argv element must be a string: {cmd!r}"
+
+
+def test_every_subprocess_call_has_a_timeout(monkeypatch):
+    """
+    A hung adb call must not hang the app forever.
+
+    adb blocks indefinitely against an unresponsive device, and these run on
+    the engine worker — without a timeout a wedged phone freezes playback with
+    no way out but killing the process.
+    """
+    import core.transport.android_adb as mod
+    missing = []
+
+    class R:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, *a, **k):
+        if "timeout" not in k or k["timeout"] is None:
+            missing.append(cmd)
+        return R()
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+    t = AndroidTransport(device_serial="emulator-5554")
+    t.list_devices()
+    t._forward()
+    t._remove_forward()
+    t._companion_installed()
+    t._try_emu()
+    t._enable_location()
+    t._send_emu(10.0, 106.0, 5.0, 1.0)
+    t._providers = ["gps"]
+    t._send_cmd_oneshot(10.0, 106.0, 5.0)
+
+    assert not missing, f"subprocess.run without a timeout: {missing}"
 
 
 class _Proc:
@@ -255,21 +347,6 @@ def test_try_emu_probe_not_fooled_by_previous_vietnam_location(monkeypatch):
     t = AndroidTransport(device_serial="emulator-5554")
     # Must return False — probe didn't land, old Hanoi location shouldn't fool us
     assert t._try_emu() is False
-    import core.transport.android_adb as mod
-    monkeypatch.setattr(mod.time, "sleep", lambda *_: None)
-
-    def fake_run(cmd, *a, **k):
-        if "emu" in cmd and "help" in cmd:
-            return _Proc(0, stdout="Android console: available commands:\nping\n")
-        if "emu" in cmd and "geo" in cmd:
-            return _Proc(0)  # command accepted but nothing happens
-        if "dumpsys" in cmd:
-            return _Proc(0, stdout="gps provider [gps]: last location=null")
-        return _Proc(0)
-
-    monkeypatch.setattr(mod.subprocess, "run", fake_run)
-    t = AndroidTransport(device_serial="emulator-5554")
-    assert t._try_emu() is False
 
 
 def test_try_emu_fails_when_probe_rejected(monkeypatch):
@@ -293,7 +370,6 @@ def test_connect_prefers_emu_over_cmd_when_ldplayer(monkeypatch):
     monkeypatch.setattr(mod.time, "sleep", lambda *_: None)
 
     def fake_run(cmd, *a, **k):
-        joined = " ".join(str(c) for c in cmd)
         # Companion: not installed
         if "pm" in cmd and "list" in cmd:
             return _Proc(0, stdout="")

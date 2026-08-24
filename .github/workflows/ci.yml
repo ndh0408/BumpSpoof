@@ -4,9 +4,23 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  # Required for the pip-audit job below, which is manual-only by design.
+  workflow_dispatch:
+
+# A new push to the same branch cancels the previous run — Windows runners are slow
+# and there is no point finishing a job for a commit nobody will look at.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    name: test (py${{ matrix.python-version }})
+    # Windows-only on purpose: this is a Windows desktop app (Tk + PyInstaller +
+    # Inno Setup), so a green Linux run would prove nothing about what ships.
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -14,15 +28,71 @@ jobs:
         python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+
+      # Catches the flat-layout packaging break that made `pip install .` fail
+      # outright, and proves the dynamic version resolves from core/__init__.py.
+      - name: Check the package installs
+        run: pip install --no-deps --dry-run .
+
       - name: Lint (bug-class rules)
-        run: python -m ruff check core ui main.py tests
+        run: python -m ruff check .
+
+      # Gate is the baseline in [tool.mypy]: passes today, fails on new error
+      # classes. Only 3.13 — the per-module overrides are calibrated for one
+      # version and 3.12 reports slightly different stdlib unions.
+      - name: Type-check core/
+        if: matrix.python-version == '3.13'
+        run: python -m mypy core/
+
+      # No --cov-fail-under: overall coverage is ~60% and a gate that fails on day
+      # one just gets disabled. term-missing makes the trend visible instead.
       - name: Run tests
         # GUI smoke tests skip themselves when no display is available.
-        run: python -m pytest -q
+        run: python -m pytest tests/ --cov=core --cov=ui --cov-report=term-missing
+
+      # Smoke test of the real entry point: catches an import-time break in
+      # main.py / core that unit tests (which import submodules directly) miss.
+      # --version only: --doctor deliberately exits 1 when any check FAILs, and a
+      # CI runner has no iPhone attached, so it would always be red.
+      - name: Entry-point smoke test
+        run: python main.py --version
+
+  audit:
+    name: pip-audit (manual)
+    # Deliberately workflow_dispatch-only. A newly published advisory against a
+    # transitive dep would otherwise turn every unrelated PR red overnight. Run it
+    # on demand and before a release instead.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install runtime dependencies + pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pip-audit
+      # Audit the resolved environment rather than `-r requirements.txt`: that way
+      # transitive dependencies (pymobiledevice3 pulls in a lot of crypto/network
+      # code) are covered too, at the exact versions an install would produce.
+      - name: Audit installed dependencies
+        run: python -m pip_audit --desc

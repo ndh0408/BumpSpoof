@@ -28,16 +28,27 @@ Chạy thử: `packaging\dist\BumpSpoof\BumpSpoof.exe`.
 
 ## 2. Đóng gói installer (Inno Setup)
 
-Cài [Inno Setup 6+](https://jrsoftware.org/isinfo.php), rồi:
+Cài [Inno Setup **6.3+**](https://jrsoftware.org/isinfo.php) — không phải 6.0:
+`installer.iss` dùng `ArchitecturesAllowed=x64compatible`, giá trị này chỉ có từ
+6.3, compiler cũ hơn sẽ báo lỗi. Rồi:
 
 ```powershell
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\installer.iss
 ```
 
-Kết quả: `packaging\Output\BumpSpoof-Setup-2.0.0.exe`.
+Kết quả: `packaging\Output\BumpSpoof-Setup-<version>.exe`.
 
-Installer: cài vào Program Files, tạo lối tắt Start Menu + (tuỳ chọn) Desktop,
-có uninstaller. **Không** xoá `~/.bumpspoof/` khi gỡ — tour/thiết bị đã nhớ vẫn còn.
+> **Version**: `core/__init__.py:__version__` là nguồn duy nhất. `pyproject.toml`
+> đọc động từ đó; `installer.iss` phải chép tay (Inno không import được Python) nên
+> `tests/test_release_metadata.py` sẽ fail nếu hai bên lệch nhau. Đổi version ở
+> `core/__init__.py` rồi sửa `#define AppVersion` cho khớp.
+
+Installer: mặc định cài **per-user** (`%LocalAppData%\Programs\BumpSpoof`) vì app
+không cần quyền Administrator; người dùng có thể chọn cài cho mọi user trong hộp
+thoại đầu tiên (khi đó mới vào Program Files và mới cần UAC). Tạo lối tắt Start
+Menu + (tuỳ chọn) Desktop, có uninstaller. Nếu app đang chạy lúc nâng cấp,
+installer phát hiện qua mutex và yêu cầu đóng trước.
+**Không** xoá `~/.bumpspoof/` khi gỡ — tour/thiết bị đã nhớ vẫn còn.
 
 ## 3. Lưu ý phát hành
 

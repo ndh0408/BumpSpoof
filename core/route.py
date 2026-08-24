@@ -3,7 +3,7 @@ route.py — polyline model + snap-to-road routing.
 
 A Polyline turns a list of coordinates into something the engine can sample by
 *distance travelled*, which decouples playback speed from vertex density and
-lets speed change live. snap_to_road bends raw waypoints onto the real road
+lets speed change live. snap_road bends raw waypoints onto the real road
 network so the dot follows streets instead of straight lines.
 
 Routing is done **one leg at a time**. Handing the public OSRM demo server all
@@ -12,15 +12,28 @@ regularly blows the timeout; the same route split into consecutive pairs comes
 back in ~2s per leg. Each leg also gets a second engine (FOSSGIS) and a
 densified straight line as the final fallback, and the caller is *told* when a
 leg fell back instead of silently receiving a straight line.
+
+Everything here talks to servers we do not run, over a link we do not control,
+so the network path is deliberately paranoid: split connect/read timeouts, a
+*bounded* retry for transient trouble only, a whole-leg wall-clock budget, a
+validated answer shape, and a log line for every failure. Silence was the old
+behaviour and it cost hours — a straight line across three provinces looked
+exactly like a routing engine that had "no road", with nothing in the log to
+say the real cause was a 503.
 """
 
+import time
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import requests
 
-from . import route_cache
+from . import route_cache, routefile
+from .errors import ValidationError
 from .geo import Coord, bearing, haversine, lerp, simplify_for_drawing
+from .logging_setup import get_logger
+
+log = get_logger("route")
 
 # Engines tried in order, per leg. Both speak the OSRM API; the FOSSGIS mirror
 # splits profiles into separate /routed-* prefixes.
@@ -31,6 +44,30 @@ _FOSSGIS_PREFIX = {"driving": "routed-car", "walking": "routed-foot", "cycling":
 TIMEOUT = 20.0
 STRAIGHT_STEP_M = 25.0  # densify fallback legs so they are not raw teleports
 
+# A single float timeout bounds only the *read*; a TCP connect to a host that
+# blackholes packets (captive portal, dead mirror, ISP filtering) then hangs for
+# the OS connect timeout — well over a minute — while the caller's 20s budget
+# sits there meaning nothing. Bound the two phases separately: a healthy server
+# answers the handshake in well under a second, so a short connect timeout only
+# ever punishes a host that is already unreachable.
+CONNECT_TIMEOUT = 5.0
+
+#: Transient failures get a couple more chances; permanent ones get none.
+MAX_ATTEMPTS = 3
+RETRY_BACKOFF_S = 0.5   # multiplied by the attempt number: 0.5s, then 1.0s
+
+#: Wall-clock budget for one leg across *all* engines and retries, as a
+#: multiple of `timeout`. Retrying is only worth it when failures are cheap —
+#: a refused connection or a 503 comes back in milliseconds and a second try
+#: usually works. A server that instead swallows the entire read timeout has
+#: already spent the budget, so it gets no retry and we move on. This keeps the
+#: worst case at roughly "two engines, one timeout each", which is what it was
+#: before retries existed, and keeps a cancelled run from having to wait out
+#: 150s of retry storm inside a single leg.
+LEG_BUDGET_FACTOR = 2.0
+
+_LEG_PARAMS = {"overview": "full", "geometries": "geojson", "steps": "false"}
+
 
 @dataclass
 class Polyline:
@@ -38,6 +75,17 @@ class Polyline:
     _cum: List[float] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
+        # Refuse an empty line here rather than let it through. A Polyline([])
+        # constructs happily and only explodes later, at the first sample(),
+        # as an IndexError raised on the playback thread — far from the code
+        # that produced the empty list (an import that parsed nothing, a tour
+        # with every waypoint filtered out) and with nothing in the traceback
+        # naming it. Failing at construction points at the real culprit.
+        if not self.points:
+            raise ValidationError(
+                "Polyline requires at least one point",
+                "Tuyến rỗng: không có điểm nào để chạy.",
+            )
         self._cum = [0.0]
         for i in range(1, len(self.points)):
             self._cum.append(self._cum[-1] + haversine(self.points[i - 1], self.points[i]))
@@ -85,14 +133,28 @@ class SnapResult:
     # Distance along `points` at which each original waypoint sits, so the
     # engine can pause there — a 1900 km drive with no stops is not a trip.
     waypoint_dists: List[float] = field(default_factory=list)
+    # True when the caller asked us to stop part-way. The geometry is real as
+    # far as it goes; the remaining legs were never attempted. Kept last so
+    # any existing positional construction keeps working.
+    cancelled: bool = False
+
+    @property
+    def done_legs(self) -> int:
+        """Legs actually walked — waypoint_dists holds a 0.0 plus one per leg."""
+        return max(0, len(self.waypoint_dists) - 1)
 
     @property
     def ok(self) -> bool:
-        return self.failed_legs == 0
+        # A cancelled snap is not a success: it is a partial route, and letting
+        # it read as "ok" would send the dot down a line that simply stops.
+        return self.failed_legs == 0 and not self.cancelled
 
     def summary(self) -> str:
         if self.total_legs == 0:
             return ""
+        if self.cancelled:
+            return (f"⏹ Đã dừng tìm đường sau {self.done_legs}/{self.total_legs} chặng — "
+                    "phần còn lại chưa bám đường.")
         if self.ok:
             msg = f"Bám đường thật OK ({self.engine}) — {len(self.points)} điểm."
             if self.sea_legs:
@@ -117,31 +179,156 @@ def _densify(a: Coord, b: Coord, step_m: float = STRAIGHT_STEP_M) -> List[Coord]
 MAX_SNAP_M = 3000.0
 
 
+def _leg_url(base: str, profile: str, a: Coord, b: Coord) -> str:
+    """Build the OSRM request URL for one leg on one engine."""
+    # This test used to be `base is FOSSGIS_BASE`. Identity on a str only works
+    # while the caller happens to pass the very same object the constant holds;
+    # the moment a base URL arrives from a config file or a f-string the branch
+    # silently flips and every request goes out without the /routed-* prefix,
+    # i.e. to a 404. Compare by value — strings have no identity worth trusting.
+    if base == FOSSGIS_BASE:
+        prefix = _FOSSGIS_PREFIX.get(profile, "routed-car")
+        return f"{base}/{prefix}/route/v1/{profile}/{a[1]},{a[0]};{b[1]},{b[0]}"
+    return f"{base}/route/v1/{profile}/{a[1]},{a[0]};{b[1]},{b[0]}"
+
+
+def _coords_from_payload(data: Any) -> Optional[List[Coord]]:
+    """
+    Pull [(lat, lon), ...] out of an OSRM answer, or None if it is not one.
+
+    This was `data["routes"][0]["geometry"]["coordinates"]` — four unchecked
+    lookups into JSON from a public server nobody here operates. A mirror
+    answering `{"routes": []}`, a proxy returning an HTML error page with a
+    JSON content type, or a gateway that truncates the body all raised
+    KeyError/IndexError/TypeError from inside the fetch loop, where the bare
+    `except Exception: continue` reinterpreted them as "no road exists here"
+    and the user got a straight line with no explanation. Validate the shape
+    and the ranges, and let the caller log what was actually wrong.
+    """
+    if not isinstance(data, dict):
+        return None
+    routes = data.get("routes")
+    if not isinstance(routes, list) or not routes:
+        return None
+    first = routes[0]
+    if not isinstance(first, dict):
+        return None
+    geometry = first.get("geometry")
+    if not isinstance(geometry, dict):
+        return None
+    raw = geometry.get("coordinates")           # [[lon, lat], ...]
+    if not isinstance(raw, list) or len(raw) < 2:
+        return None
+    out: List[Coord] = []
+    for pair in raw:
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            return None
+        lon, lat = pair[0], pair[1]
+        # bool is an int in Python, and `True` as a longitude is nonsense.
+        if isinstance(lon, bool) or isinstance(lat, bool):
+            return None
+        if not isinstance(lon, (int, float)) or not isinstance(lat, (int, float)):
+            return None
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            return None
+        out.append((float(lat), float(lon)))
+    return out
+
+
+# Verdicts from one HTTP attempt. "transient" is the only one worth repeating:
+# a permanent answer (4xx, a well-formed "NoRoute", a body that is not an OSRM
+# response) will say exactly the same thing however many times we ask.
+_OK = "ok"
+_TRANSIENT = "transient"
+_PERMANENT = "permanent"
+
+
+def _try_leg_once(url: str, b: Coord, name: str,
+                  timeouts: Tuple[float, float]) -> Tuple[Optional[List[Coord]], str]:
+    """One HTTP attempt. Returns (geometry or None, verdict)."""
+    try:
+        r = requests.get(url, params=_LEG_PARAMS, timeout=timeouts)
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        # Refused, DNS failure, TLS reset, read timeout: the server may well be
+        # fine a moment later, so this is the one case we retry.
+        log.debug("%s: lỗi mạng tạm thời (%s: %s)", name, type(exc).__name__, exc)
+        return None, _TRANSIENT
+    except requests.RequestException as exc:
+        # Malformed URL, too many redirects, invalid proxy config… asking again
+        # cannot change the answer.
+        log.warning("%s: yêu cầu hỏng (%s: %s)", name, type(exc).__name__, exc)
+        return None, _PERMANENT
+
+    if 500 <= r.status_code < 600:
+        log.debug("%s: máy chủ trả %d — thử lại", name, r.status_code)
+        return None, _TRANSIENT
+    if r.status_code >= 400:
+        # 400 = coordinates the engine refuses, 403/429 = we are being blocked.
+        # None of that improves by hammering it.
+        log.warning("%s: từ chối yêu cầu (HTTP %d)", name, r.status_code)
+        return None, _PERMANENT
+
+    try:
+        data = r.json()
+    except ValueError:
+        log.warning("%s: trả về nội dung không phải JSON (HTTP %d, %d byte)",
+                    name, r.status_code, len(r.content or b""))
+        return None, _PERMANENT
+
+    code = data.get("code") if isinstance(data, dict) else None
+    if code != "Ok":
+        # "NoRoute" / "NoSegment" is a real, considered answer: there is no
+        # road between these two points. It is not a failure of the transport
+        # and retrying it just wastes the user's time.
+        log.info("%s: không có đường (code=%r)", name, code)
+        return None, _PERMANENT
+
+    geom = _coords_from_payload(data)
+    if geom is None:
+        log.warning("%s: JSON đúng cú pháp nhưng sai cấu trúc tuyến đường", name)
+        return None, _PERMANENT
+
+    gap = haversine(geom[-1], b)
+    if gap > MAX_SNAP_M:
+        log.info("%s: tuyến kết thúc cách điểm đích %.0f m (>%.0f m) — bỏ qua",
+                 name, gap, MAX_SNAP_M)
+        return None, _PERMANENT
+
+    return geom, _OK
+
+
 def _fetch_leg(a: Coord, b: Coord, profile: str, timeout: float) -> Optional[List[Coord]]:
-    """Ask each engine in turn for the road geometry from a to b."""
+    """
+    Ask each engine in turn for the road geometry from a to b.
+
+    Each engine gets up to MAX_ATTEMPTS tries, but only while the failures are
+    transient and the leg's wall-clock budget lasts; anything permanent moves
+    straight on to the next engine. Returns None when every engine is out of
+    answers — the caller decides whether that means "ferry" or "failure".
+    """
+    deadline = time.monotonic() + max(timeout, 1.0) * LEG_BUDGET_FACTOR
     for base, name in ((OSRM_BASE, "OSRM"), (FOSSGIS_BASE, "FOSSGIS")):
-        if base is FOSSGIS_BASE:
-            prefix = _FOSSGIS_PREFIX.get(profile, "routed-car")
-            url = f"{base}/{prefix}/route/v1/{profile}/{a[1]},{a[0]};{b[1]},{b[0]}"
-        else:
-            url = f"{base}/route/v1/{profile}/{a[1]},{a[0]};{b[1]},{b[0]}"
-        try:
-            r = requests.get(
-                url,
-                params={"overview": "full", "geometries": "geojson", "steps": "false"},
-                timeout=timeout,
+        url = _leg_url(base, profile, a, b)
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.warning("Hết thời gian cho chặng %.5f,%.5f → %.5f,%.5f",
+                            a[0], a[1], b[0], b[1])
+                return None
+            read_timeout = max(1.0, min(timeout, remaining))
+            geom, verdict = _try_leg_once(
+                url, b, name, (min(CONNECT_TIMEOUT, read_timeout), read_timeout)
             )
-            r.raise_for_status()
-            data = r.json()
-            if data.get("code") == "Ok" and data.get("routes"):
-                raw = data["routes"][0]["geometry"]["coordinates"]  # [[lon, lat], ...]
-                if len(raw) >= 2:
-                    geom = [(c[1], c[0]) for c in raw]
-                    # Reject a route that stops nowhere near where we asked.
-                    if haversine(geom[-1], b) <= MAX_SNAP_M:
-                        return geom
-        except Exception:
-            continue
+            if geom is not None:
+                return geom
+            if verdict != _TRANSIENT or attempt == MAX_ATTEMPTS:
+                break
+            backoff = RETRY_BACKOFF_S * attempt
+            if time.monotonic() + backoff >= deadline:
+                break               # no budget left to wait *and* retry
+            time.sleep(backoff)
+    log.info("Không engine nào tìm được đường %.5f,%.5f → %.5f,%.5f (%s)",
+             a[0], a[1], b[0], b[1], profile)
     return None
 
 
@@ -157,17 +344,41 @@ def _is_sea_crossing(a: Coord, b: Coord) -> bool:
     return haversine(a, b) > 1500.0
 
 
+def _asked_to_stop(should_cancel: Optional[Callable[[], bool]]) -> bool:
+    """Poll the caller's cancel flag without letting it break the worker."""
+    if should_cancel is None:
+        return False
+    try:
+        return bool(should_cancel())
+    except Exception:
+        # A predicate that throws is the caller's bug, not a reason to abandon
+        # a route the user is waiting for. Log it and keep going.
+        log.warning("should_cancel() ném lỗi — coi như chưa huỷ", exc_info=True)
+        return False
+
+
 def snap_road(
     waypoints: List[Coord],
     profile: str = "driving",
     timeout: float = TIMEOUT,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    *,
+    should_cancel: Optional[Callable[[], bool]] = None,
 ) -> SnapResult:
     """
     Snap waypoints onto the road graph leg by leg and return dense geometry.
 
     on_progress(done, total) is called after each leg so the UI can show that
     a long cross-country route is still being planned rather than hung.
+
+    should_cancel() is polled between legs. This runs on a worker thread and a
+    20-stop tour is 20 legs; at two engines and a 20s timeout each that is up
+    to 800s during which "Dừng" did nothing at all and closing the window left
+    the thread running. When it returns True we stop where we are and hand back
+    what has been built, with `cancelled` set — a partial route is never cached
+    and never reported as ok, because half a route that looks whole is worse
+    than none. Keyword-only with a default so every existing caller is
+    unaffected.
     """
     if len(waypoints) < 2:
         return SnapResult(points=list(waypoints))
@@ -189,7 +400,15 @@ def snap_road(
     sea = 0
     travelled = 0.0
     stops: List[float] = [0.0]
+    cancelled = False
     for i in range(legs):
+        if _asked_to_stop(should_cancel):
+            # Abandoned, not failed: the remaining legs were never asked for,
+            # so counting them as failures would blame the routing engine for
+            # the user's own Cancel.
+            log.info("Huỷ bám đường sau %d/%d chặng", i, legs)
+            cancelled = True
+            break
         a, b = waypoints[i], waypoints[i + 1]
         geom = _fetch_leg(a, b, profile, timeout)
         if geom is None:
@@ -209,28 +428,24 @@ def snap_road(
         stops.append(travelled)
         if on_progress:
             on_progress(i + 1, legs)
-    # Only cache a clean result: caching a partial snap would make a transient
-    # network problem permanent.
+    # Only cache a clean, complete result: caching a partial snap would make a
+    # transient network problem — or a single impatient Cancel — permanent.
     draw = simplify_for_drawing(out)
-    if failed == 0:
+    if failed == 0 and not cancelled:
         route_cache.save(waypoints, profile, out, stops, sea, draw)
     return SnapResult(points=out, total_legs=legs, failed_legs=failed, sea_legs=sea,
-                      engine="OSRM", waypoint_dists=stops, draw_points=draw)
-
-
-def snap_to_road(waypoints: List[Coord], profile: str = "driving",
-                 timeout: float = TIMEOUT) -> List[Coord]:
-    """Backwards-compatible wrapper returning just the geometry."""
-    return snap_road(waypoints, profile, timeout).points
+                      engine="OSRM", waypoint_dists=stops, draw_points=draw,
+                      cancelled=cancelled)
 
 
 def to_gpx(points: List[Coord], name: str = "BumpSpoof") -> str:
-    """Serialize a coordinate list to a minimal GPX 1.1 track."""
-    head = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<gpx version="1.1" creator="BumpSpoof" '
-        'xmlns="http://www.topografix.com/GPX/1/1">\n'
-        f"  <trk><name>{name}</name><trkseg>\n"
-    )
-    body = "".join(f'    <trkpt lat="{lat:.6f}" lon="{lon:.6f}"/>\n' for lat, lon in points)
-    return head + body + "  </trkseg></trk>\n</gpx>\n"
+    """
+    Serialize a coordinate list to a minimal GPX 1.1 track.
+
+    Kept only as an alias. There were two copies of this function — this one
+    and routefile.to_gpx — and they drifted: routefile escapes the track name,
+    this one interpolated it raw, so exporting a tour called "Sài Gòn <-> Huế"
+    through the wrong copy produced a GPX no parser would read. One
+    implementation, in the module that owns file formats.
+    """
+    return routefile.to_gpx(points, name)

@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>BumpSpoof — bảng component</title>
+  <link rel="stylesheet" href="./app.css">
+  <style>
+    /* Gallery chrome only. Nothing here leaks into the app — this file exists
+       to be looked at, and is not loaded by index.html. */
+    html, body { overflow: auto; height: auto; }
+    body { padding: 0 0 80px; }
+
+    .gallery-head {
+      position: sticky; top: 0; z-index: 10;
+      display: flex; align-items: center; gap: 12px;
+      padding: 14px 28px;
+      background: var(--surface); border-bottom: 1px solid var(--line);
+    }
+    .gallery-head h1 { margin: 0; font-size: var(--t-15); font-weight: 600; }
+    .gallery-head p { margin: 0; font-size: var(--t-11); color: var(--text-muted); }
+
+    .gallery { max-width: 1180px; margin: 0 auto; padding: 28px; }
+
+    .demo {
+      margin: 0 0 12px;
+      border: 1px solid var(--line-soft);
+      border-radius: var(--r-lg);
+      overflow: hidden;
+      background: var(--surface-2);
+    }
+    .demo__head {
+      display: flex; align-items: baseline; gap: 10px;
+      padding: 11px 16px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .demo__n {
+      font-family: var(--mono); font-size: var(--t-10);
+      color: var(--info); width: 20px;
+    }
+    .demo__name { font-size: var(--t-12); font-weight: 600; }
+    .demo__class { font-family: var(--mono); font-size: var(--t-10); color: var(--text-dim); }
+    .demo__spec { margin-left: auto; font-size: var(--t-9); color: var(--text-muted); }
+    .demo__body {
+      display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px;
+      padding: 18px 16px;
+    }
+    .demo__body--col { flex-direction: column; align-items: stretch; }
+    .demo__body--panel > * { width: var(--w-panel-content); }
+
+    .swatches { display: flex; flex-wrap: wrap; gap: 8px; padding: 18px 16px; }
+    .sw { width: 92px; }
+    .sw__chip { height: 44px; border-radius: var(--r); border: 1px solid var(--line); }
+    .sw__name { display: block; font-size: var(--t-9); color: var(--text-3); margin-top: 5px; }
+    .sw__hex { display: block; font-family: var(--mono); font-size: var(--t-9); color: var(--text-dim); }
+
+    .ramp { display: flex; flex-direction: column; gap: 6px; padding: 18px 16px; }
+    .ramp__row { display: flex; align-items: baseline; gap: 14px; }
+    .ramp__size { font-family: var(--mono); font-size: var(--t-9); color: var(--text-dim); width: 44px; }
+  </style>
+</head>
+<body>
+
+<header class="gallery-head">
+  <span class="titlebar__mark"></span>
+  <h1>Bảng component</h1>
+  <p>15 component · token đọc từ <code>design/00-design-system.html</code></p>
+</header>
+
+<div class="gallery" id="gallery"></div>
+
+<script type="module">
+import { installIcons, icon } from './icons.js';
+installIcons();
+
+/* Every entry is (number, name, class, spec measured from the design, markup).
+   The spec column is there so a reviewer can check the rendering against the
+   source numbers without opening the design files. */
+const SECTIONS = [];
+
+const demo = (n, name, cls, spec, html, mod = '') =>
+  SECTIONS.push(`
+    <section class="demo">
+      <div class="demo__head">
+        <span class="demo__n">${n}</span>
+        <span class="demo__name">${name}</span>
+        <span class="demo__class">${cls}</span>
+        <span class="demo__spec">${spec}</span>
+      </div>
+      <div class="demo__body ${mod}">${html}</div>
+    </section>`);
+
+/* ── palette + type, first: everything below is built from these ────────── */
+
+const SWATCHES = [
+  ['--bg-root', '#0A0C0F', 'nền app'],
+  ['--bg-app', '#0B1017', 'nền bản đồ'],
+  ['--surface', '#111419', 'chrome'],
+  ['--surface-2', '#171B22', 'thẻ'],
+  ['--surface-3', '#1C222B', 'thẻ nổi'],
+  ['--surface-4', '#1E242D', 'chip'],
+  ['--line-soft', '#1C222B', 'vách chrome'],
+  ['--line', '#272E39', 'viền control'],
+  ['--text', '#E9EDF3', 'chữ chính'],
+  ['--text-3', '#97A1B0', 'chữ phụ'],
+  ['--text-muted', '#67707E', 'chữ mờ'],
+  ['--accent', '#5B8CFF', 'hành động'],
+  ['--info', '#4FC3F7', 'đang chọn'],
+  ['--live', '#35D07F', 'đang chạy'],
+  ['--route', '#FFB454', 'tuyến'],
+  ['--warn', '#FFC53D', 'cảnh báo'],
+  ['--danger', '#FF5C5C', 'lỗi'],
+];
+
+SECTIONS.push(`
+  <section class="demo">
+    <div class="demo__head"><span class="demo__n">—</span>
+      <span class="demo__name">Bảng màu</span>
+      <span class="demo__class">:root</span>
+      <span class="demo__spec">17 token · dark-only, thiết kế không có bản sáng</span></div>
+    <div class="swatches">${SWATCHES.map(([v, hex, label]) => `
+      <div class="sw"><div class="sw__chip" style="background:var(${v})"></div>
+        <span class="sw__name">${label}</span><span class="sw__hex">${hex}</span></div>`).join('')}
+    </div>
+  </section>`);
+
+const RAMP = [
+  ['8.5px', '--t-8', 'số thứ tự waypoint'],
+  ['9px', '--t-9', 'nhãn mục (viết hoa)'],
+  ['10px', '--t-10', 'chú thích, chip'],
+  ['11px', '--t-11', 'chữ phụ, nút nhỏ'],
+  ['12px', '--t-12', 'chữ nền tảng'],
+  ['13px', '--t-13', 'nút lớn'],
+  ['15px', '--t-15', 'tiêu đề panel, số liệu'],
+];
+SECTIONS.push(`
+  <section class="demo">
+    <div class="demo__head"><span class="demo__n">—</span>
+      <span class="demo__name">Thang chữ</span>
+      <span class="demo__class">Inter · JetBrains Mono</span>
+      <span class="demo__spec">font nằm ở webui/fonts — không gọi mạng</span></div>
+    <div class="ramp">${RAMP.map(([px, v, use]) => `
+      <div class="ramp__row"><span class="ramp__size">${px}</span>
+        <span style="font-size:var(${v})">Đèo Hải Vân → Đà Nẵng · ${use}</span></div>`).join('')}
+      <div class="ramp__row"><span class="ramp__size">mono</span>
+        <span class="mono" style="font-size:var(--t-12)">16.06342, 108.22083 · 38.4 km/h · 04:12:37</span></div>
+    </div>
+  </section>`);
+
+/* ── the fifteen ────────────────────────────────────────────────────────── */
+
+demo(1, 'Nút', '.btn', 'p-[11px_16px] · r-10 · glow #5B8CFF66', `
+  <button class="btn btn--primary">${icon('play', 'btn__icon')}Chạy tuyến</button>
+  <button class="btn btn--go">${icon('play', 'btn__icon')}Bắt đầu</button>
+  <button class="btn">${icon('refresh-cw', 'btn__icon')}Làm mới</button>
+  <button class="btn btn--danger">${icon('square', 'btn__icon')}Dừng</button>
+  <button class="btn btn--ghost">${icon('folder-open', 'btn__icon')}Log</button>
+  <button class="btn" disabled>Không dùng được</button>
+  <button class="btn btn--sm">Nhỏ</button>
+  <button class="btn btn--lg">Lớn</button>`);
+
+demo(2, 'Nút icon', '.icon-btn', '32×32 · r-9 · bg #171B22', `
+  <button class="icon-btn">${icon('plus')}</button>
+  <button class="icon-btn">${icon('minus')}</button>
+  <button class="icon-btn" aria-pressed="true">${icon('layers')}</button>
+  <button class="icon-btn">${icon('locate-fixed')}</button>
+  <button class="icon-btn icon-btn--danger">${icon('trash-2')}</button>`);
+
+demo(3, 'Mục thanh dọc', '.rail-item', '66px · r-12 · icon 19px trên nhãn 9px', `
+  <div style="display:flex;gap:4px;background:var(--surface);padding:10px;border-radius:var(--r-md)">
+    <button class="rail-item">${icon('smartphone')}<span>Thiết bị</span></button>
+    <button class="rail-item" aria-current="page">${icon('route')}<span>Tuyến</span></button>
+    <button class="rail-item">${icon('gauge')}<span>Mô phỏng</span>
+      <span class="rail-item__badge"></span></button>
+    <button class="rail-item">${icon('library')}<span>Thư viện</span></button>
+    <button class="rail-item">${icon('stethoscope')}<span>Hỗ trợ</span></button>
+    <button class="rail-item">${icon('settings')}<span>Cài đặt</span></button>
+  </div>`);
+
+demo(4, 'Nút phân đoạn', '.segment', 'p-[7px_0] · r-7 · bg #1E242D', `
+  <div class="segment">
+    <button class="segment__option" aria-selected="true">iOS</button>
+    <button class="segment__option">Android</button>
+  </div>
+  <div class="segment">
+    <button class="segment__option" aria-selected="true">${icon('usb')}USB</button>
+    <button class="segment__option">${icon('wifi')}WiFi</button>
+  </div>
+  <div class="segment segment--block" style="width:328px">
+    <button class="segment__option">Đi bộ</button>
+    <button class="segment__option">Xe đạp</button>
+    <button class="segment__option" aria-selected="true">Xe máy</button>
+    <button class="segment__option">Ô tô</button>
+  </div>`);
+
+demo(5, 'Chip', '.chip', 'p-[5px_10px] · r-99 · chấm 6px', `
+  <span class="chip"><span class="chip__dot"></span>Trung tính</span>
+  <span class="chip chip--live"><span class="chip__dot"></span>Đang chạy</span>
+  <span class="chip chip--info">320 điểm</span>
+  <span class="chip chip--route">${icon('route')}Bám đường thật</span>
+  <span class="chip chip--warn">${icon('alert-triangle')}1 chặng biển</span>
+  <span class="chip chip--danger">Mất kết nối</span>
+  <span class="chip chip--mono">8 gói/giây</span>`);
+
+demo(6, 'Công tắc', '.switch', '38×22 · r-11 · núm 16px', `
+  <label class="switch"><input class="switch__input" type="checkbox" checked>
+    <span class="switch__track"><span class="switch__thumb"></span></span>
+    <span class="switch__label">Bám đường thật (OSRM)</span></label>
+  <label class="switch"><input class="switch__input" type="checkbox">
+    <span class="switch__track"><span class="switch__thumb"></span></span>
+    <span class="switch__label">Lặp lại tuyến
+      <span class="switch__hint">nhảy về điểm đầu</span></span></label>
+  <label class="switch"><input class="switch__input" type="checkbox" disabled>
+    <span class="switch__track"><span class="switch__thumb"></span></span>
+    <span class="switch__label">Không dùng được</span></label>`, 'demo__body--col');
+
+demo(7, 'Thanh trượt', '.slider', 'w-328 · h-18 · núm trắng 14px', `
+  <div class="slider">
+    <div class="slider__head"><span class="slider__label">Nhiễu GPS</span>
+      <span class="slider__value">4.0 m</span></div>
+    <input class="slider__input" type="range" min="0" max="20" step="0.5" value="4"
+           style="--fill:20%">
+    <div class="slider__ticks"><span>0</span><span>20 m</span></div>
+  </div>
+  <div class="slider">
+    <div class="slider__head"><span class="slider__label">Nghỉ ở mỗi điểm</span>
+      <span class="slider__value">20 s</span></div>
+    <input class="slider__input" type="range" min="0" max="180" step="5" value="20"
+           style="--fill:11%">
+    <div class="slider__ticks"><span>tắt</span><span>180 s</span></div>
+  </div>`, 'demo__body--col demo__body--panel');
+
+demo(8, 'Ô nhập', '.input', 'p-[10px_12px] · r-9 · nền lõm #0A0C0F', `
+  <label class="input">${icon('search', 'input__icon')}
+    <input class="input__field" placeholder="Tìm địa điểm ở Việt Nam…"></label>
+  <label class="input input--mono">
+    <input class="input__field" value="16.06342, 108.22083">
+    <span class="input__suffix">WGS84</span></label>
+  <label class="input"><input class="input__field" placeholder="Tên tour để lưu…"></label>
+  <label class="input input--invalid">
+    <input class="input__field" value="không phải toạ độ">
+    ${icon('alert-triangle', 'input__icon')}</label>
+  <label class="input input--textarea">
+    <textarea class="input__field" placeholder="Dán mỗi dòng: lat, lon"></textarea></label>`,
+  'demo__body--col demo__body--panel');
+
+demo(9, 'Ô chọn', '.select', 'r-9 · nền #171B22 · chevron 13px', `
+  <div class="select">
+    <select class="select__control">
+      <option>🇻🇳 Xuyên Việt đầy đủ — 320 điểm</option>
+      <option>⛰️ Cung Đông – Tây Bắc — 56 điểm</option>
+    </select>${icon('chevron-down', 'select__chevron')}</div>
+  <div class="select">
+    <select class="select__control">
+      <option>Đường ô tô</option><option>Đường đi bộ</option><option>Đường xe đạp</option>
+    </select>${icon('chevron-down', 'select__chevron')}</div>
+  <div class="select">
+    <select class="select__control" disabled><option>Chưa có thiết bị</option></select>
+    ${icon('chevron-down', 'select__chevron')}</div>`,
+  'demo__body--col demo__body--panel');
+
+demo(10, 'Nhãn mục', '.section-label', '9px · viết hoa · tracking 1.4px', `
+  <p class="section-label">Tuỳ chọn tuyến</p>
+  <p class="section-label">Điểm trên tuyến
+    <a class="section-label__action" href="#">Xem tất cả 320</a></p>
+  <p class="section-label">Sẵn sàng chưa</p>`,
+  'demo__body--col demo__body--panel');
+
+demo(11, 'Dòng kiểm tra', '.check-row', 'PASS · WARN · FAIL · chờ', `
+  <div class="check-row check-row--ok">
+    <span class="check-row__mark">${icon('check')}</span>
+    <span class="check-row__text"><b class="check-row__title">Đã tin cậy máy tính</b>
+      <span class="check-row__detail">pair record hợp lệ</span></span></div>
+  <div class="check-row check-row--ok">
+    <span class="check-row__mark">${icon('check')}</span>
+    <span class="check-row__text"><b class="check-row__title">Developer Mode</b>
+      <span class="check-row__detail">đang bật</span></span></div>
+  <div class="check-row check-row--warn">
+    <span class="check-row__mark">${icon('alert-triangle')}</span>
+    <span class="check-row__text"><b class="check-row__title">adb (Android)</b>
+      <span class="check-row__detail">không thấy trong PATH — chỉ cần nếu dùng Android</span></span></div>
+  <div class="check-row check-row--fail">
+    <span class="check-row__mark">${icon('x')}</span>
+    <span class="check-row__text"><b class="check-row__title">Developer Disk Image</b>
+      <span class="check-row__detail">chưa mount — DVT sẽ không đặt được vị trí</span></span></div>
+  <div class="check-row">
+    <span class="check-row__mark"></span>
+    <span class="check-row__text">Đang kiểm tra tunnel userspace…</span></div>`,
+  'demo__body--col demo__body--panel');
+
+demo(12, 'Dòng địa điểm', '.place-row', 'p-[8px_10px] · r-9 · bg #171B22', `
+  <button class="place-row"><span class="place-row__glyph">🌉</span>
+    <span class="place-row__body"><span class="place-row__name">Đà Nẵng — Cầu Rồng</span>
+      <span class="place-row__meta">Đà Nẵng · Trung</span></span>
+    <span class="place-row__aside">${icon('star')}</span></button>
+  <button class="place-row" aria-selected="true"><span class="place-row__glyph">⛰️</span>
+    <span class="place-row__body"><span class="place-row__name">Đèo Hải Vân</span>
+      <span class="place-row__meta">Thừa Thiên Huế · Trung</span></span>
+    <span class="place-row__aside">21 km</span></button>
+  <button class="place-row"><span class="place-row__glyph">🏞️</span>
+    <span class="place-row__body"><span class="place-row__name">Cà Mau — Mũi Cà Mau (Mốc GPS0001)</span>
+      <span class="place-row__meta">Cà Mau · Nam</span></span></button>`,
+  'demo__body--col demo__body--panel');
+
+demo(13, 'Dòng waypoint', '.waypoint-row', 'p-[6px_8px] · r-8 · số 8.5px', `
+  <div class="waypoint-row waypoint-row--passed">
+    <span class="waypoint-row__index">168</span>
+    <span class="waypoint-row__body"><span class="waypoint-row__coord">16.31450, 108.01230</span>
+      <span class="waypoint-row__note">Lăng Cô</span></span>
+    <span class="waypoint-row__grip">${icon('grip-vertical')}</span></div>
+  <div class="waypoint-row"><span class="waypoint-row__index">171</span>
+    <span class="waypoint-row__body"><span class="waypoint-row__coord">16.06342, 108.22083</span>
+      <span class="waypoint-row__note">Đà Nẵng · Cầu Rồng</span></span>
+    <span class="waypoint-row__grip">${icon('grip-vertical')}</span></div>
+  <div class="waypoint-row"><span class="waypoint-row__index">172</span>
+    <span class="waypoint-row__body"><span class="waypoint-row__coord">16.00360, 108.26350</span>
+      <span class="waypoint-row__note">Ngũ Hành Sơn</span></span>
+    <span class="waypoint-row__grip">${icon('grip-vertical')}</span></div>`,
+  'demo__body--col demo__body--panel');
+
+demo(14, 'Thẻ tuyến', '.tour-card', 'p-12 · r-12 · cờ + tên + 3 chỉ số', `
+  <button class="tour-card" aria-selected="true">
+    <div class="tour-card__head"><span class="tour-card__glyph">🇻🇳</span>
+      <span class="tour-card__title">Xuyên Việt đầy đủ — 320 điểm</span></div>
+    <div class="tour-card__meta"><span class="chip chip--mono">3.412 km</span>
+      <span class="chip chip--mono">~85 g 20′</span>
+      <span class="chip chip--warn">1 chặng biển</span></div>
+    <div class="tour-card__foot"><span>Cà Mau → Lũng Cú</span>
+      <span class="tour-card__sep"></span><span>đã lưu đệm</span></div></button>
+  <button class="tour-card">
+    <div class="tour-card__head"><span class="tour-card__glyph">🌾</span>
+      <span class="tour-card__title">Miền Tây sông nước</span></div>
+    <div class="tour-card__meta"><span class="chip chip--mono">55 điểm</span>
+      <span class="chip chip--mono">612 km</span></div>
+    <div class="tour-card__foot"><span>13 tỉnh đồng bằng</span></div></button>`,
+  'demo__body--col demo__body--panel');
+
+demo(15, 'Chỉ số', '.metric', 'nhãn 9px hoa · giá trị mono 15px tabular', `
+  <div class="metric-group">
+    <div class="metric"><span class="metric__label">Quãng đường</span>
+      <span class="metric__value">3.412<span class="metric__unit">km</span></span></div>
+    <div class="metric-divider"></div>
+    <div class="metric"><span class="metric__label">Thời gian</span>
+      <span class="metric__value">85:20</span></div>
+    <div class="metric-divider"></div>
+    <div class="metric metric--live"><span class="metric__label">Tốc độ</span>
+      <span class="metric__value">38.4<span class="metric__unit">km/h</span></span></div>
+    <div class="metric-divider"></div>
+    <div class="metric metric--route"><span class="metric__label">Chặng biển</span>
+      <span class="metric__value">1</span></div>
+  </div>`);
+
+/* ── extras the shell needs, shown so they are reviewable too ───────────── */
+
+demo('+', 'Ghi chú', '.note', 'info · cảnh báo · lỗi · đang chạy', `
+  <div class="note">${icon('info', 'note__icon')}
+    <span>Đã định tuyến &amp; lưu đệm — lần sau mở trong 0,26 s.</span></div>
+  <div class="note note--warn">${icon('alert-triangle', 'note__icon')}
+    <span>Chặng 96 → 97 vượt biển: OSRM không có đường, đã vẽ tuyến tàu 88 km.</span></div>
+  <div class="note note--danger">${icon('alert-triangle', 'note__icon')}
+    <span>Mất kết nối thiết bị quá lâu — đã dừng và khôi phục GPS thật.</span></div>
+  <div class="note note--live">${icon('check', 'note__icon')}
+    <span>Đã kết nối lại (lần 3). Đi tiếp từ đúng vị trí cũ.</span></div>`,
+  'demo__body--col demo__body--panel');
+
+demo('+', 'Tiến độ', '.progress', 'gradient #35D07F → #FFB454', `
+  <div style="width:328px">
+    <div class="row row--between" style="margin-bottom:6px">
+      <span class="metric__label">Tiến độ <b class="mono">53%</b></span>
+      <span class="metric__label">ETA <b class="mono">04:12:37</b></span></div>
+    <div class="progress"><div class="progress__fill" style="width:53%"></div></div>
+    <p class="run-progress__detail" style="margin-top:5px">1.808 / 3.412 km · còn 1.604 km</p>
+  </div>`);
+
+demo('+', 'Rỗng', '.empty', 'khi chưa có dữ liệu', `
+  <div style="width:328px"><div class="empty">${icon('route')}
+    <p>Chưa có waypoint nào.<br>Bấm lên bản đồ để chấm điểm, hoặc tải một tuyến dựng sẵn.</p>
+  </div></div>`);
+
+document.getElementById('gallery').innerHTML = SECTIONS.join('');
+
+// Paint each slider's filled portion, the same way app.js will.
+for (const el of document.querySelectorAll('.slider__input')) {
+  const paint = () => {
+    const pct = ((el.value - el.min) / (el.max - el.min)) * 100;
+    el.style.setProperty('--fill', `${pct}%`);
+    const out = el.closest('.slider')?.querySelector('.slider__value');
+    if (out) out.textContent = out.textContent.replace(/^[\d.]+/, el.value);
+  };
+  el.addEventListener('input', paint);
+  paint();
+}
+</script>
+</body>
+</html>

@@ -25,6 +25,15 @@ android {
         buildConfig = true
     }
 
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
     signingConfigs {
         // Release signing comes from CI secrets when present; without them the
         // release build falls back to the debug key so `gradle assembleRelease`

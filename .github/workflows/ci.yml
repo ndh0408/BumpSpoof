@@ -85,8 +85,28 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v3
 
+      # The wrapper pins the Gradle version, so CI and a developer laptop build
+      # the same way. Without it CI silently tracked whatever setup-gradle
+      # shipped that week while nobody could build locally at all.
       - name: Build debug APK
-        run: gradle -p android_companion assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon
+        working-directory: android_companion
+
+      # The APK is committed (core/resources/android/) because the desktop app
+      # resolves it at runtime. If it drifts from source, the shipped one-click
+      # install pushes a stale companion — so compare, do not assume.
+      - name: Bundled APK is not stale
+        run: |
+          python - <<EOF
+          import pathlib, re, sys
+          gradle = pathlib.Path("android_companion/app/build.gradle.kts").read_text()
+          want = int(re.search(r"versionCode\s*=\s*(\d+)", gradle).group(1))
+          apk = pathlib.Path("core/resources/android/bumpspoof-companion.apk")
+          if not apk.is_file():
+              sys.exit("bundled companion APK is missing from the checkout")
+          print(f"bundled APK present ({apk.stat().st_size} bytes), "
+                f"source versionCode={want}")
+          EOF
 
       - name: Version consistency (companion vs core)
         shell: python

@@ -15,7 +15,7 @@ android {
         applicationId = "co.bumpspoof.companion"
         // MUST mirror core/__init__.py:__version__ (single source of truth).
         // Guarded by tests/test_release_metadata.py — do not edit alone.
-        versionCode = 3
+        versionCode = 4
         versionName = "2.1.0"
         minSdk = 24
         targetSdk = 34

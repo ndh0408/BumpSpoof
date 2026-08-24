@@ -48,6 +48,11 @@ Thumbs.db
 # Android build output
 android_companion/build/
 *.apk
+# ...except the companion APK the desktop app ships. core/resources.py resolves
+# it at runtime, so a checkout without it has a broken "Cài Companion" button —
+# this file IS a release artifact, not build litter. Built from source by
+# packaging/BUILD.md and by CI; never hand-edited.
+!core/resources/android/*.apk
 *.keystore
 
 # Packaging output (PyInstaller / Inno Setup)

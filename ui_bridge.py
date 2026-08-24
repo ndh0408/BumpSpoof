@@ -977,9 +977,10 @@ class Api:
         method.
         """
         if platform == "android":
-            serials = self._android_transport().list_devices()
-            return ok({"devices": [{"id": s, "name": s, "platform": "android",
-                                    "link": "usb"} for s in serials]})
+            rows = self._android_transport().list_devices_detailed()
+            return ok({"devices": [{"id": r["serial"], "name": r["label"],
+                                    "platform": "android", "link": "usb"}
+                                   for r in rows]})
         if link == "wifi":
             return ok({"devices": [], "hint": "Dùng scan_wifi() cho WiFi."})
         info = self._ios_transport().probe_device()
@@ -1268,6 +1269,48 @@ class Api:
                            "mở tay: Cài đặt › Giới thiệu điện thoại › "
                            "bấm 7 lần vào Số bản dựng.", "warn")
         return ok({"opened": opened})
+
+    @api_method
+    def open_maps_check(self) -> dict:
+        """
+        Open a maps app on the phone at the position we are simulating.
+
+        This is the end-to-end check that matters: transport telemetry proves
+        BumpSpoof pushed a fix, but only a location consumer on the device
+        proves the phone believes it. Android has a standard `geo:` intent for
+        this; iOS has no equivalent a desktop can trigger, so that path returns
+        instructions rather than pretending to have done something.
+        """
+        with self._lock:
+            fix = dict(self._last_fix) if self._last_fix else None
+            device = self._settings.get("device") or {}
+        if not fix:
+            raise BumpSpoofError(
+                "chưa có fix nào",
+                user_message="Chạy mô phỏng trước rồi mới kiểm tra được.")
+
+        lat, lon = float(fix["lat"]), float(fix["lon"])
+        manual = (f"Mở app bản đồ trên máy và tìm {lat:.5f}, {lon:.5f} "
+                  "để xác nhận vị trí.")
+        if device.get("platform") != "android":
+            # iPhone: không có đường nào đáng tin để desktop bật app trên máy.
+            self.bus.toast(
+                "Mở Apple Maps trên iPhone để xác nhận vị trí — "
+                f"toạ độ đang mô phỏng: {lat:.5f}, {lon:.5f}", "info")
+            return ok({"opened": False, "manual": True,
+                       "lat": lat, "lon": lon, "hint": manual})
+
+        transport = self._android_transport()
+        transport.device_serial = device.get("id") or None
+        opened = bool(transport.open_maps(lat, lon))
+        if opened:
+            self.bus.toast("Đã mở bản đồ trên máy — kiểm tra xem chấm xanh có "
+                           "đúng chỗ không.", "info")
+        else:
+            self.bus.toast("Máy không có app bản đồ nhận intent. " + manual,
+                           "warn")
+        return ok({"opened": opened, "manual": not opened,
+                   "lat": lat, "lon": lon, "hint": manual})
 
     # ── per-device doctor ───────────────────────────────────────────────────
 

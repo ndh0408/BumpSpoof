@@ -75,6 +75,7 @@ const SIM_DEFAULTS = {
 /* ── trạng thái module (chỉ sống giữa mount…unmount) ─────────────────────── */
 
 let ui = null;      // { refs, last } — refs DOM + snapshot settings gần nhất
+let speedConfirmPending = false;   // xác nhận 2 bước cho tốc độ > 200 km/h
 
 /* ── vòng đời ────────────────────────────────────────────────────────────── */
 
@@ -411,10 +412,16 @@ function commitCustomSpeed(ctx) {
     return;
   }
   customBox.classList.remove('input--invalid');
-  if (kmh > WARN_KMH) {
-    // Cảnh báo phía client theo spec; vẫn cho đặt — người dùng tự chịu nhảy cóc.
-    ctx.toast('Trên 200 km/h iPhone bắt đầu thấy nhảy cóc.', 'warn');
+  if (kmh > WARN_KMH && !speedConfirmPending) {
+    // An toàn tốc độ: KHÔNG âm thầm sửa giá trị. Lần Enter đầu chỉ cảnh báo
+    // và yêu cầu xác nhận; lần thứ hai (trong 6 s) mới chấp nhận.
+    speedConfirmPending = true;
+    setTimeout(() => { speedConfirmPending = false; }, 6000);
+    ctx.toast(`Tốc độ ${Math.round(kmh)} km/h có thể tạo chuyển động bất thường. `
+      + 'Nhấn Enter lần nữa để tiếp tục, hoặc sửa lại.', 'warn', 6000);
+    return;
   }
+  speedConfirmPending = false;
   save(ctx, { speed_mode: CUSTOM, speed_kmh: Math.round(kmh * 10) / 10 });
 }
 

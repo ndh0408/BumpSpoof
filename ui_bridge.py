@@ -932,7 +932,10 @@ class Api:
 
         try:
             result = snap_road(pts, profile, on_progress=progress,
-                               should_cancel=cancelled)
+                               should_cancel=cancelled,
+                               osrm_host=str(self._settings.get("osrm_host") or ""),
+                               fallback=bool(self._settings.get("osrm_fallback", True)),
+                               timeout=float(self._settings.get("leg_timeout_s", 12.0)))
         except Exception as exc:
             log.exception("Snap thất bại")
             self.bus.emit("snap", {"done": 0, "total": 0, "failed": True})
@@ -1670,7 +1673,10 @@ class Api:
 
         try:
             result = snap_road(pts, settings.get("snap_profile", "driving"),
-                               on_progress=progress, should_cancel=cancelled)
+                               on_progress=progress, should_cancel=cancelled,
+                               osrm_host=str(settings.get("osrm_host") or ""),
+                               fallback=bool(settings.get("osrm_fallback", True)),
+                               timeout=float(settings.get("leg_timeout_s", 12.0)))
         except Exception:
             log.exception("Bám đường trước khi chạy thất bại")
             self.bus.emit("snap", {"done": 0, "total": 0, "failed": True})
@@ -1976,6 +1982,39 @@ class Api:
                     return
             time.sleep(0.05)
 
+    @api_method
+    def export_debug_bundle(self) -> dict:
+        """Xuất gói debug đã lọc (ZIP) vào ~/.bumpspoof/exports/."""
+        threading.Thread(target=self._debug_bundle_worker,
+                         name="bumpspoof-debugbundle",
+                         daemon=True).start()
+        return ok({"started": True})
+
+    def _debug_bundle_worker(self) -> None:
+        from core import debug_bundle, diagnostics
+
+        try:
+            checks = diagnostics.run_diagnostics(check_network=False)
+            with self._lock:
+                status = {
+                    "backend": (
+                        self._transport.backend_status()
+                        if self._transport is not None
+                        and hasattr(self._transport, "backend_status") else None),
+                    "telemetry": (
+                        self._engine.telemetry()
+                        if self._engine is not None else {"state": "idle"}),
+                }
+                settings = dict(self._settings)
+            path = debug_bundle.collect(status, settings, checks)
+            self.bus.emit("debug-bundle", {"ok": True, "path": path})
+            self.bus.toast(f"Đã xuất gói debug: {path}", "live")
+        except Exception as exc:
+            log.exception("Xuất gói debug thất bại")
+            self.bus.emit("debug-bundle", {"ok": False,
+                                           "error": user_message_for(exc)})
+            self.bus.toast(user_message_for(exc), "danger")
+
     # ── wizard state (schema v2: per-platform, migrated from the v1 flag) ───
 
     @api_method
@@ -2160,6 +2199,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "stay_minutes": 5,
     "stay_tick_s": 1.5,
     "stay_enabled": False,
+    # Môi trường GPS: city | rural | indoor | off | custom. Chọn preset đặt
+    # noise_m tương ứng (UI tự gửi cả hai khoá); "custom" giữ nguyên số tay.
+    "gps_env": "city",
     # automatic country-journey rhythm
     "journey_break_every_min": 120,
     "journey_break_min": 15,

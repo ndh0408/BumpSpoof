@@ -86,6 +86,9 @@ function mount(ctx) {
           ${ctx.icon('folder-open', 'btn__icon')}Thư mục dữ liệu</button>
         <button class="btn" type="button" data-open-logs>
           ${ctx.icon('terminal', 'btn__icon')}Thư mục log</button>
+        <button class="btn" type="button" data-debug-bundle
+                title="ZIP đã lọc: doctor, trạng thái transport, log đuôi">
+          ${ctx.icon('download', 'btn__icon')}Xuất gói debug</button>
       </div>
     </section>`);
 
@@ -284,6 +287,15 @@ function mount(ctx) {
     try {
       await ctx.call('reset_wizard');
       ctx.go('wizard');
+    } catch (err) {
+      ctx.toast(err.message, 'danger');
+    }
+  });
+
+  // Gói debug: worker Python dựng ZIP rồi toast kèm đường dẫn.
+  q('[data-debug-bundle]').addEventListener('click', async () => {
+    try {
+      await ctx.call('export_debug_bundle');
     } catch (err) {
       ctx.toast(err.message, 'danger');
     }

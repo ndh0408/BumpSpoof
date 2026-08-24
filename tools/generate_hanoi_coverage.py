@@ -6,7 +6,6 @@ import argparse
 import csv
 import json
 import math
-import os
 import zipfile
 from collections import defaultdict, deque
 from pathlib import Path

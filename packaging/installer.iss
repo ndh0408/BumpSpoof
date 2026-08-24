@@ -8,7 +8,7 @@
 ; MUST match core/__init__.py:__version__ (the single source of truth; pyproject.toml
 ; reads it dynamically). Inno cannot import Python, so this copy is kept honest by
 ; tests/test_release_metadata.py, which fails CI on drift instead of shipping it.
-#define AppVersion "2.0.0"
+#define AppVersion "2.1.0"
 #define AppPublisher "BumpSpoof"
 #define AppExe "BumpSpoof.exe"
 ; Named mutex that main.py holds for the lifetime of the GUI process. AppMutex below
